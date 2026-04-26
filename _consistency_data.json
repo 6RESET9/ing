@@ -1,0 +1,623 @@
+[
+  {
+    "korean_term": "404호",
+    "original_translation": "404号",
+    "recommended_translation": "",
+    "category": "地点",
+    "is_character": false,
+    "should_delete": true,
+    "judgment_emoji": "🗑️"
+  },
+  {
+    "korean_term": "<시크릿 효과>",
+    "original_translation": "<秘密效应>",
+    "recommended_translation": "<秘密效应>",
+    "category": "关键设定/物品",
+    "is_character": false,
+    "should_delete": false,
+    "judgment_emoji": "✅"
+  },
+  {
+    "korean_term": "CC",
+    "original_translation": "CC",
+    "recommended_translation": "校园情侣",
+    "category": "关键设定/物品",
+    "is_character": false,
+    "should_delete": false,
+    "judgment_emoji": "⚠️"
+  },
+  {
+    "korean_term": "MT",
+    "original_translation": "MT",
+    "recommended_translation": "团建",
+    "category": "关键设定/物品",
+    "is_character": false,
+    "should_delete": false,
+    "judgment_emoji": "⚠️"
+  },
+  {
+    "korean_term": "xx 대학교",
+    "original_translation": "XX大学",
+    "recommended_translation": "XX大学",
+    "category": "地点",
+    "is_character": false,
+    "should_delete": false,
+    "judgment_emoji": "✅"
+  },
+  {
+    "korean_term": "xx대 본관",
+    "original_translation": "XX大学主楼",
+    "recommended_translation": "XX大学主楼",
+    "category": "地点",
+    "is_character": false,
+    "should_delete": false,
+    "judgment_emoji": "✅"
+  },
+  {
+    "korean_term": "延浩",
+    "original_translation": "姜延浩",
+    "recommended_translation": "",
+    "category": "男性人物",
+    "is_character": true,
+    "should_delete": true,
+    "judgment_emoji": "🗑️"
+  },
+  {
+    "korean_term": "裕镇",
+    "original_translation": "千裕镇",
+    "recommended_translation": "",
+    "category": "男性人物",
+    "is_character": true,
+    "should_delete": true,
+    "judgment_emoji": "🗑️"
+  },
+  {
+    "korean_term": "강씨",
+    "original_translation": "姜氏",
+    "recommended_translation": "姜家",
+    "category": "男性人物",
+    "is_character": true,
+    "should_delete": false,
+    "judgment_emoji": "⚠️"
+  },
+  {
+    "korean_term": "강연호",
+    "original_translation": "姜延浩",
+    "recommended_translation": "姜延浩",
+    "category": "男性人物",
+    "is_character": true,
+    "should_delete": false,
+    "judgment_emoji": "✅"
+  },
+  {
+    "korean_term": "검사",
+    "original_translation": "检察官",
+    "recommended_translation": "",
+    "category": "称号/职业",
+    "is_character": false,
+    "should_delete": true,
+    "judgment_emoji": "🗑️"
+  },
+  {
+    "korean_term": "경리 팀",
+    "original_translation": "财务组",
+    "recommended_translation": "",
+    "category": "组织/团体",
+    "is_character": false,
+    "should_delete": true,
+    "judgment_emoji": "🗑️"
+  },
+  {
+    "korean_term": "경영관",
+    "original_translation": "经营馆",
+    "recommended_translation": "经管楼",
+    "category": "地点",
+    "is_character": false,
+    "should_delete": false,
+    "judgment_emoji": "⚠️"
+  },
+  {
+    "korean_term": "고기 골목",
+    "original_translation": "肉巷",
+    "recommended_translation": "烤肉街",
+    "category": "地点",
+    "is_character": false,
+    "should_delete": false,
+    "judgment_emoji": "⚠️"
+  },
+  {
+    "korean_term": "고딩",
+    "original_translation": "高中生",
+    "recommended_translation": "",
+    "category": "称号/职业",
+    "is_character": false,
+    "should_delete": true,
+    "judgment_emoji": "🗑️"
+  },
+  {
+    "korean_term": "교수",
+    "original_translation": "教授",
+    "recommended_translation": "",
+    "category": "称号/职业",
+    "is_character": false,
+    "should_delete": true,
+    "judgment_emoji": "🗑️"
+  },
+  {
+    "korean_term": "끓는점",
+    "original_translation": "沸点",
+    "recommended_translation": "沸点",
+    "category": "关键设定/物品",
+    "is_character": false,
+    "should_delete": false,
+    "judgment_emoji": "✅"
+  },
+  {
+    "korean_term": "남우",
+    "original_translation": "南宇",
+    "recommended_translation": "南宇",
+    "category": "男性人物",
+    "is_character": true,
+    "should_delete": false,
+    "judgment_emoji": "✅"
+  },
+  {
+    "korean_term": "남우라",
+    "original_translation": "南佑罗",
+    "recommended_translation": "",
+    "category": "未知性别人物",
+    "is_character": true,
+    "should_delete": true,
+    "judgment_emoji": "🗑️"
+  },
+  {
+    "korean_term": "농활",
+    "original_translation": "农活",
+    "recommended_translation": "支农活动",
+    "category": "关键设定/物品",
+    "is_character": false,
+    "should_delete": false,
+    "judgment_emoji": "⚠️"
+  },
+  {
+    "korean_term": "대리님",
+    "original_translation": "代理",
+    "recommended_translation": "",
+    "category": "称号/职业",
+    "is_character": false,
+    "should_delete": true,
+    "judgment_emoji": "🗑️"
+  },
+  {
+    "korean_term": "대변인",
+    "original_translation": "代言人",
+    "recommended_translation": "",
+    "category": "称号/职业",
+    "is_character": false,
+    "should_delete": true,
+    "judgment_emoji": "🗑️"
+  },
+  {
+    "korean_term": "미자",
+    "original_translation": "美子",
+    "recommended_translation": "未成年人",
+    "category": "女性人物",
+    "is_character": true,
+    "should_delete": false,
+    "judgment_emoji": "⚠️"
+  },
+  {
+    "korean_term": "미진",
+    "original_translation": "美珍",
+    "recommended_translation": "美珍",
+    "category": "未知性别人物",
+    "is_character": true,
+    "should_delete": false,
+    "judgment_emoji": "✅"
+  },
+  {
+    "korean_term": "뽀뽀 해프닝",
+    "original_translation": "亲吻风波",
+    "recommended_translation": "亲吻风波",
+    "category": "关键设定/物品",
+    "is_character": false,
+    "should_delete": false,
+    "judgment_emoji": "✅"
+  },
+  {
+    "korean_term": "사장",
+    "original_translation": "社长",
+    "recommended_translation": "老板",
+    "category": "称号/职业",
+    "is_character": false,
+    "should_delete": false,
+    "judgment_emoji": "⚠️"
+  },
+  {
+    "korean_term": "사장님",
+    "original_translation": "社长",
+    "recommended_translation": "老板",
+    "category": "称号/职业",
+    "is_character": false,
+    "should_delete": false,
+    "judgment_emoji": "⚠️"
+  },
+  {
+    "korean_term": "서울",
+    "original_translation": "首尔",
+    "recommended_translation": "",
+    "category": "地点",
+    "is_character": false,
+    "should_delete": true,
+    "judgment_emoji": "🗑️"
+  },
+  {
+    "korean_term": "서울역",
+    "original_translation": "首尔站",
+    "recommended_translation": "",
+    "category": "地点",
+    "is_character": false,
+    "should_delete": true,
+    "judgment_emoji": "🗑️"
+  },
+  {
+    "korean_term": "선배",
+    "original_translation": "前辈",
+    "recommended_translation": "",
+    "category": "称号/职业",
+    "is_character": false,
+    "should_delete": true,
+    "judgment_emoji": "🗑️"
+  },
+  {
+    "korean_term": "스콜성 폭우",
+    "original_translation": "雷暴性暴雨",
+    "recommended_translation": "",
+    "category": "关键设定/物品",
+    "is_character": false,
+    "should_delete": true,
+    "judgment_emoji": "🗑️"
+  },
+  {
+    "korean_term": "아빠",
+    "original_translation": "爸爸",
+    "recommended_translation": "",
+    "category": "男性人物",
+    "is_character": true,
+    "should_delete": true,
+    "judgment_emoji": "🗑️"
+  },
+  {
+    "korean_term": "어머니",
+    "original_translation": "母亲",
+    "recommended_translation": "",
+    "category": "女性人物",
+    "is_character": true,
+    "should_delete": true,
+    "judgment_emoji": "🗑️"
+  },
+  {
+    "korean_term": "엄마",
+    "original_translation": "妈妈",
+    "recommended_translation": "",
+    "category": "女性人物",
+    "is_character": true,
+    "should_delete": true,
+    "judgment_emoji": "🗑️"
+  },
+  {
+    "korean_term": "여자",
+    "original_translation": "女孩子",
+    "recommended_translation": "",
+    "category": "女性人物",
+    "is_character": true,
+    "should_delete": true,
+    "judgment_emoji": "🗑️"
+  },
+  {
+    "korean_term": "연차",
+    "original_translation": "年假",
+    "recommended_translation": "",
+    "category": "称号/职业",
+    "is_character": false,
+    "should_delete": true,
+    "judgment_emoji": "🗑️"
+  },
+  {
+    "korean_term": "연호",
+    "original_translation": "延浩",
+    "recommended_translation": "延浩",
+    "category": "男性人物",
+    "is_character": true,
+    "should_delete": false,
+    "judgment_emoji": "✅"
+  },
+  {
+    "korean_term": "연호네",
+    "original_translation": "延浩家",
+    "recommended_translation": "",
+    "category": "地点",
+    "is_character": false,
+    "should_delete": true,
+    "judgment_emoji": "🗑️"
+  },
+  {
+    "korean_term": "유 대리",
+    "original_translation": "刘代理",
+    "recommended_translation": "刘代理",
+    "category": "男性人物",
+    "is_character": true,
+    "should_delete": false,
+    "judgment_emoji": "✅"
+  },
+  {
+    "korean_term": "유민",
+    "original_translation": "裕民",
+    "recommended_translation": "裕民",
+    "category": "男性人物",
+    "is_character": true,
+    "should_delete": false,
+    "judgment_emoji": "✅"
+  },
+  {
+    "korean_term": "유진",
+    "original_translation": "裕镇",
+    "recommended_translation": "裕镇",
+    "category": "男性人物",
+    "is_character": true,
+    "should_delete": false,
+    "judgment_emoji": "✅"
+  },
+  {
+    "korean_term": "유진 학생",
+    "original_translation": "裕镇学生",
+    "recommended_translation": "裕镇同学",
+    "category": "称号/职业",
+    "is_character": false,
+    "should_delete": false,
+    "judgment_emoji": "⚠️"
+  },
+  {
+    "korean_term": "유진이 형",
+    "original_translation": "裕镇哥",
+    "recommended_translation": "裕镇哥",
+    "category": "男性人物",
+    "is_character": true,
+    "should_delete": false,
+    "judgment_emoji": "✅"
+  },
+  {
+    "korean_term": "이장",
+    "original_translation": "里长",
+    "recommended_translation": "村长",
+    "category": "称号/职业",
+    "is_character": false,
+    "should_delete": false,
+    "judgment_emoji": "⚠️"
+  },
+  {
+    "korean_term": "이장님",
+    "original_translation": "里长",
+    "recommended_translation": "村长",
+    "category": "称号/职业",
+    "is_character": false,
+    "should_delete": false,
+    "judgment_emoji": "⚠️"
+  },
+  {
+    "korean_term": "이태원",
+    "original_translation": "梨泰院",
+    "recommended_translation": "梨泰院",
+    "category": "地点",
+    "is_character": false,
+    "should_delete": false,
+    "judgment_emoji": "✅"
+  },
+  {
+    "korean_term": "인영",
+    "original_translation": "仁英",
+    "recommended_translation": "",
+    "category": "未知性别人物",
+    "is_character": true,
+    "should_delete": true,
+    "judgment_emoji": "🗑️"
+  },
+  {
+    "korean_term": "중앙 도서관",
+    "original_translation": "中央图书馆",
+    "recommended_translation": "",
+    "category": "地点",
+    "is_character": false,
+    "should_delete": true,
+    "judgment_emoji": "🗑️"
+  },
+  {
+    "korean_term": "지영 씨",
+    "original_translation": "智英",
+    "recommended_translation": "智英",
+    "category": "未知性别人物",
+    "is_character": true,
+    "should_delete": false,
+    "judgment_emoji": "✅"
+  },
+  {
+    "korean_term": "진실게임",
+    "original_translation": "真心话游戏",
+    "recommended_translation": "",
+    "category": "关键设定/物品",
+    "is_character": false,
+    "should_delete": true,
+    "judgment_emoji": "🗑️"
+  },
+  {
+    "korean_term": "천씨",
+    "original_translation": "千氏",
+    "recommended_translation": "",
+    "category": "男性人物",
+    "is_character": true,
+    "should_delete": true,
+    "judgment_emoji": "🗑️"
+  },
+  {
+    "korean_term": "천유민",
+    "original_translation": "千裕民",
+    "recommended_translation": "千裕民",
+    "category": "男性人物",
+    "is_character": true,
+    "should_delete": false,
+    "judgment_emoji": "✅"
+  },
+  {
+    "korean_term": "천유진",
+    "original_translation": "千裕镇",
+    "recommended_translation": "千裕镇",
+    "category": "男性人物",
+    "is_character": true,
+    "should_delete": false,
+    "judgment_emoji": "✅"
+  },
+  {
+    "korean_term": "청소년과 함께하는 농촌 체험 활동",
+    "original_translation": "与青少年同行的农村体验活动",
+    "recommended_translation": "青少年农村体验活动",
+    "category": "称号/职业",
+    "is_character": false,
+    "should_delete": false,
+    "judgment_emoji": "✅"
+  },
+  {
+    "korean_term": "총학생회",
+    "original_translation": "总学生会",
+    "recommended_translation": "",
+    "category": "组织/团体",
+    "is_character": false,
+    "should_delete": true,
+    "judgment_emoji": "🗑️"
+  },
+  {
+    "korean_term": "총학생회실",
+    "original_translation": "总学生会室",
+    "recommended_translation": "",
+    "category": "地点",
+    "is_character": false,
+    "should_delete": true,
+    "judgment_emoji": "🗑️"
+  },
+  {
+    "korean_term": "총학생회장",
+    "original_translation": "总学生会会长",
+    "recommended_translation": "",
+    "category": "称号/职业",
+    "is_character": false,
+    "should_delete": true,
+    "judgment_emoji": "🗑️"
+  },
+  {
+    "korean_term": "한남동",
+    "original_translation": "汉南洞",
+    "recommended_translation": "汉南洞",
+    "category": "地点",
+    "is_character": false,
+    "should_delete": false,
+    "judgment_emoji": "✅"
+  },
+  {
+    "korean_term": "한남우",
+    "original_translation": "韩南宇",
+    "recommended_translation": "韩南宇",
+    "category": "男性人物",
+    "is_character": true,
+    "should_delete": false,
+    "judgment_emoji": "✅"
+  },
+  {
+    "korean_term": "한반도",
+    "original_translation": "韩半岛",
+    "recommended_translation": "",
+    "category": "地点",
+    "is_character": false,
+    "should_delete": true,
+    "judgment_emoji": "🗑️"
+  },
+  {
+    "korean_term": "형",
+    "original_translation": "哥",
+    "recommended_translation": "",
+    "category": "男性人物",
+    "is_character": true,
+    "should_delete": true,
+    "judgment_emoji": "🗑️"
+  },
+  {
+    "korean_term": "회장님",
+    "original_translation": "会长",
+    "recommended_translation": "",
+    "category": "称号/职业",
+    "is_character": false,
+    "should_delete": true,
+    "judgment_emoji": "🗑️"
+  },
+  {
+    "korean_term": "특성화 고등학교",
+    "original_translation": "特性化高中",
+    "recommended_translation": "职业高中",
+    "category": "地点",
+    "is_character": false,
+    "should_delete": false,
+    "judgment_emoji": "✅"
+  },
+  {
+    "korean_term": "특전사",
+    "original_translation": "特战师",
+    "recommended_translation": "特种兵",
+    "category": "称号/职业",
+    "is_character": false,
+    "should_delete": false,
+    "judgment_emoji": "✅"
+  },
+  {
+    "korean_term": "프라이드",
+    "original_translation": "炸鸡",
+    "recommended_translation": "",
+    "category": "关键设定/物品",
+    "is_character": false,
+    "should_delete": true,
+    "judgment_emoji": "🗑️"
+  },
+  {
+    "korean_term": "프랜차이즈",
+    "original_translation": "连锁店",
+    "recommended_translation": "",
+    "category": "组织/团体",
+    "is_character": false,
+    "should_delete": true,
+    "judgment_emoji": "🗑️"
+  },
+  {
+    "korean_term": "대리",
+    "original_translation": "代理",
+    "recommended_translation": "",
+    "category": "称号/职业",
+    "is_character": false,
+    "should_delete": true,
+    "judgment_emoji": "🗑️"
+  },
+  {
+    "korean_term": "본관",
+    "original_translation": "本馆",
+    "recommended_translation": "",
+    "category": "地点",
+    "is_character": false,
+    "should_delete": true,
+    "judgment_emoji": "🗑️"
+  },
+  {
+    "korean_term": "부장",
+    "original_translation": "部长",
+    "recommended_translation": "",
+    "category": "称号/职业",
+    "is_character": false,
+    "should_delete": true,
+    "judgment_emoji": "🗑️"
+  }
+]
