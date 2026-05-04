@@ -3,13 +3,19 @@ import os
 import shutil
 import uuid
 
-from gui_prompt_state import write_runtime_background
-from gui_run_state import load_run_state, save_run_state, set_run_status, start_new_run
-from gui_worker import (
+from gui.prompt_state import write_runtime_background
+from gui.run_state import load_run_state, save_run_state, set_run_status, start_new_run
+from gui.worker import (
     PipelineWorker,
     build_fixes_items,
     build_fixes_summary,
+    build_manual_review_items_from_rejected_fixes,
+    build_manual_review_items,
+    build_manual_review_summary,
     choose_stage1_mode,
+    failed_output_path,
+    migrate_legacy_root_artifacts,
+    remaining_issues_output_path,
     resolve_local_artifact,
     validate_stage_options,
 )
@@ -59,6 +65,42 @@ class ResolveLocalArtifactTests(unittest.TestCase):
         try:
             resolved = resolve_local_artifact(tmp_dir, "issues_output")
             self.assertIsNone(resolved)
+        finally:
+            self._cleanup_workspace_tmpdir(tmp_dir)
+
+    def test_finds_remaining_issues_from_run_artifacts(self):
+        tmp_dir = self._create_workspace_tmpdir()
+        try:
+            artifact_path = remaining_issues_output_path(tmp_dir)
+            os.makedirs(os.path.dirname(artifact_path), exist_ok=True)
+            with open(artifact_path, "w", encoding="utf-8") as file_obj:
+                file_obj.write("[]")
+
+            resolved = resolve_local_artifact(tmp_dir, "remaining_issues_output")
+
+            self.assertEqual(os.path.normpath(artifact_path), os.path.normpath(resolved))
+        finally:
+            self._cleanup_workspace_tmpdir(tmp_dir)
+
+    def test_migrates_legacy_root_json_into_run_artifacts(self):
+        tmp_dir = self._create_workspace_tmpdir()
+        try:
+            legacy_path = os.path.join(tmp_dir, "_remaining_consistency_issues.json")
+            with open(legacy_path, "w", encoding="utf-8") as file_obj:
+                file_obj.write("[]")
+
+            migrate_legacy_root_artifacts(tmp_dir)
+
+            self.assertFalse(os.path.exists(legacy_path))
+            self.assertTrue(os.path.exists(remaining_issues_output_path(tmp_dir)))
+        finally:
+            self._cleanup_workspace_tmpdir(tmp_dir)
+
+    def test_failed_output_path_is_under_run_artifacts(self):
+        tmp_dir = self._create_workspace_tmpdir()
+        try:
+            expected = os.path.join(tmp_dir, ".run_artifacts", "_failed_entries.json")
+            self.assertEqual(os.path.normpath(expected), os.path.normpath(failed_output_path(tmp_dir)))
         finally:
             self._cleanup_workspace_tmpdir(tmp_dir)
 
@@ -181,6 +223,55 @@ class BuildFixesItemsTests(unittest.TestCase):
         summary = build_fixes_summary({}, [])
         self.assertEqual(0, summary["fixes_count"])
         self.assertEqual([], summary["fixes_items"])
+
+
+class BuildManualReviewItemsTests(unittest.TestCase):
+    def test_remaining_local_issues_do_not_create_manual_review_items(self):
+        items = build_manual_review_items(
+            {
+                "plain": [
+                    {
+                        "short_term": "H",
+                        "short_translation": "H",
+                        "long_term": "Hae",
+                        "long_translation": "海",
+                        "problem": "'H' 不是 '海' 的子串",
+                    }
+                ]
+            },
+            [],
+        )
+
+        self.assertEqual([], items)
+
+    def test_summary_counts_only_rejected_ai_fixes(self):
+        summary = build_manual_review_summary(
+            {"partial_group": [{"korean_term": "short", "reason": "missing long term"}]},
+            [],
+        )
+
+        self.assertEqual(1, summary["manual_review_count"])
+        self.assertEqual(1, len(summary["manual_review_items"]))
+
+    def test_builds_items_from_rejected_fixes(self):
+        items = build_manual_review_items_from_rejected_fixes(
+            {
+                "conflicting": [
+                    {
+                        "korean_term": "마리우스 의원",
+                        "previous_translation": "马里乌斯议员",
+                        "recommended_translation": "马略议员",
+                        "reason": "整组修正后仍不一致",
+                    }
+                ]
+            }
+        )
+
+        self.assertEqual(1, len(items))
+        self.assertEqual("마리우스 의원", items[0]["korean_term"])
+        self.assertEqual("马里乌斯议员", items[0]["previous_translation"])
+        self.assertEqual("马略议员", items[0]["recommended_translation"])
+        self.assertIn("整组修正后仍不一致", items[0]["reason"])
 
 
 if __name__ == "__main__":

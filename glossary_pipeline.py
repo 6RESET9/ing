@@ -6,9 +6,15 @@ import sys
 from argparse import Namespace
 from contextlib import redirect_stdout
 
-import glossary_helper
-import glossary_lock
+from glossary import helper as glossary_helper
+from glossary import lock as glossary_lock
 import glossary_review
+
+ARTIFACT_DIR = ".run_artifacts"
+
+
+def artifact_path(filename):
+    return os.path.join(ARTIFACT_DIR, filename)
 
 
 def parse_args(argv=None):
@@ -18,10 +24,14 @@ def parse_args(argv=None):
     parser.add_argument("--background", default="简介.txt")
     parser.add_argument("--original", default="output.xlsx")
     parser.add_argument("--limit", type=int)
-    parser.add_argument("--review-output", default="_review_results.json")
-    parser.add_argument("--retry-output", default="_review_results_retry.json")
-    parser.add_argument("--issues-output", default="_consistency_issues.json")
-    parser.add_argument("--fixes-output", default="fixes_template.json")
+    parser.add_argument("--review-output", default=artifact_path("_review_results.json"))
+    parser.add_argument("--retry-output", default=artifact_path("_review_results_retry.json"))
+    parser.add_argument("--issues-output", default=artifact_path("_consistency_issues.json"))
+    parser.add_argument(
+        "--remaining-issues-output",
+        default=artifact_path("_remaining_consistency_issues.json"),
+    )
+    parser.add_argument("--fixes-output", default=artifact_path("fixes_template.json"))
     parser.add_argument("--final-output", default="glossary_output.xlsx")
     parser.add_argument("--log-output", default="modified.xlsx")
     parser.add_argument("--consistency-only", action="store_true")
@@ -210,6 +220,11 @@ def run_pipeline(args, phase_callback=None, progress_callback=None, cancel_event
         if cancel_event and cancel_event.is_set():
             return {}
         if phase_callback:
+            phase_callback(4, "一致性复查")
+        invoke_check_consistency(build_issue_args(review_results, args.remaining_issues_output))
+        if cancel_event and cancel_event.is_set():
+            return {}
+        if phase_callback:
             phase_callback(4, "输出Excel")
         invoke_write_results(
             build_write_args(
@@ -228,6 +243,7 @@ def run_pipeline(args, phase_callback=None, progress_callback=None, cancel_event
         summary["applied"] = True
         summary["final_output"] = args.final_output
         summary["log_output"] = args.log_output
+        summary["remaining_issues_output"] = args.remaining_issues_output
     else:
         summary["applied"] = False
     print(json.dumps(summary, ensure_ascii=False))

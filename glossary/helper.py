@@ -8,7 +8,21 @@ import os
 import re
 import sys
 
-from glossary_core import find_consistency_issues, merge_result_lists, normalize_text
+from glossary.core import find_consistency_issues, merge_result_lists, normalize_text
+
+
+ARTIFACT_DIR = ".run_artifacts"
+
+
+def artifact_path(filename):
+    return os.path.join(ARTIFACT_DIR, filename)
+
+
+def _ensure_parent_dir(path):
+    parent = os.path.dirname(os.path.abspath(path))
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+
 
 class _NullTextStream:
     """无控制台场景下的兜底输出流，避免 stdout/stderr 为 None 导致崩溃。"""
@@ -111,6 +125,7 @@ def merge_results(input_paths, output_path):
         if isinstance(data, list):
             merged = merge_result_lists(merged, data)
 
+    _ensure_parent_dir(output_path)
     with open(output_path, "w", encoding="utf-8") as file_obj:
         json.dump(merged, file_obj, ensure_ascii=False, indent=2)
 
@@ -278,6 +293,7 @@ def extract_consistency(input_path, output_path):
             }
         )
 
+    _ensure_parent_dir(output_path)
     with open(output_path, "w", encoding="utf-8") as file_obj:
         json.dump(extracted, file_obj, ensure_ascii=False, indent=2)
 
@@ -289,6 +305,7 @@ def check_consistency(input_path, output_path):
         results = json.load(file_obj)
 
     issues = find_consistency_issues(results)
+    _ensure_parent_dir(output_path)
     with open(output_path, "w", encoding="utf-8") as file_obj:
         json.dump(issues, file_obj, ensure_ascii=False, indent=2)
 
@@ -362,11 +379,11 @@ def main():
 
     extract_parser = subparsers.add_parser("extract-consistency", help="导出一致性数据")
     extract_parser.add_argument("--input", required=True)
-    extract_parser.add_argument("--output", default="_consistency_data.json")
+    extract_parser.add_argument("--output", default=artifact_path("_consistency_data.json"))
 
     check_parser = subparsers.add_parser("check-consistency", help="检查子串一致性")
     check_parser.add_argument("--input", required=True)
-    check_parser.add_argument("--output", default="_consistency_issues.json")
+    check_parser.add_argument("--output", default=artifact_path("_consistency_issues.json"))
 
     fix_parser = subparsers.add_parser("apply-fixes", help="应用一致性修正")
     fix_parser.add_argument("--input", required=True)
@@ -377,6 +394,7 @@ def main():
         entries = parse_output_detail(args.input, limit=args.limit, offset=args.offset)
         result = json.dumps(entries, ensure_ascii=False, indent=2)
         if args.output:
+            _ensure_parent_dir(args.output)
             with open(args.output, "w", encoding="utf-8") as file_obj:
                 file_obj.write(result)
             print(json.dumps({"count": len(entries), "output": args.output}, ensure_ascii=False))

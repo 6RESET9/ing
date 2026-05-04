@@ -21,9 +21,9 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtGui import QFont, QIcon, QPixmap
 
-from gui_config import get_config_path
-from gui_styles import MAIN_STYLE
-from gui_tabs import LogTab, PromptTab, ReviewTab, SettingsTab
+from gui.config import get_config_path
+from gui.styles import MAIN_STYLE
+from gui.tabs import LogTab, PromptTab, ReviewTab, SettingsTab
 
 WINDOWS_APP_ID = "paogay.pgreviewer.v2"
 
@@ -53,7 +53,7 @@ class MainWindow(QMainWindow):
         self.setMinimumSize(900, 650)
         self.resize(1050, 740)
 
-        base_dir = os.path.dirname(os.path.abspath(__file__))
+        base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         icon_path = os.path.join(base_dir, "paogay.ico")
         if os.path.exists(icon_path):
             self.setWindowIcon(QIcon(icon_path))
@@ -207,7 +207,7 @@ def main():
     app.setStyleSheet(MAIN_STYLE)
     app.setApplicationName("PG Reviewer")
 
-    base_dir = os.path.dirname(os.path.abspath(__file__))
+    base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     icon_path = os.path.join(base_dir, "paogay.ico")
     if os.path.exists(icon_path):
         app.setWindowIcon(QIcon(icon_path))

@@ -9,7 +9,7 @@ def get_app_dir():
     """返回应用所在目录，兼容 PyInstaller 打包。"""
     if getattr(sys, "frozen", False):
         return os.path.dirname(sys.executable)
-    return os.path.dirname(os.path.abspath(__file__))
+    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 DEFAULT_CONFIG = {

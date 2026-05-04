@@ -13,19 +13,10 @@ GENDER_UNKNOWN = "未知性别"
 INFO_PERSON = "人物"
 INFO_ROLE = "角色"
 
-ALLOWED_PERSON_INFOS = {
-    f"{GENDER_MALE}{INFO_PERSON}",
-    f"{GENDER_FEMALE}{INFO_PERSON}",
-    f"{GENDER_UNKNOWN}{INFO_PERSON}",
-}
-ALLOWED_ROLE_INFOS = {
-    f"{GENDER_MALE}{INFO_ROLE}",
-    f"{GENDER_FEMALE}{INFO_ROLE}",
-    f"{GENDER_UNKNOWN}{INFO_ROLE}",
-}
+ALLOWED_PERSON_INFOS = {f"{GENDER_MALE}{INFO_PERSON}", f"{GENDER_FEMALE}{INFO_PERSON}", f"{GENDER_UNKNOWN}{INFO_PERSON}"}
+ALLOWED_ROLE_INFOS = {f"{GENDER_MALE}{INFO_ROLE}", f"{GENDER_FEMALE}{INFO_ROLE}", f"{GENDER_UNKNOWN}{INFO_ROLE}"}
 ALLOWED_GENDERED_INFOS = ALLOWED_PERSON_INFOS | ALLOWED_ROLE_INFOS
-
-
+CONTEXT_EXCERPT_LIMIT = 180
 def detect_person_role_kind(info_text: str) -> str:
     text = normalize_text(info_text)
     if INFO_ROLE in text:
@@ -33,8 +24,6 @@ def detect_person_role_kind(info_text: str) -> str:
     if INFO_PERSON in text:
         return INFO_PERSON
     return ""
-
-
 def detect_gender_label(text: str) -> str:
     content = normalize_text(text)
     if not content:
@@ -52,8 +41,6 @@ def detect_gender_label(text: str) -> str:
     if has_female:
         return GENDER_FEMALE
     return ""
-
-
 def normalize_gendered_info(source_info: str, suggested_info: str) -> str:
     """将 recommended_info 归一化为固定枚举值。
 
@@ -74,14 +61,10 @@ def normalize_gendered_info(source_info: str, suggested_info: str) -> str:
 
     normalized = f"{gender}{kind}"
     return normalized if normalized in ALLOWED_GENDERED_INFOS else ""
-
-
 def normalize_text(value: Any) -> str:
     if value is None:
         return ""
     return str(value).strip()
-
-
 def parse_bool(value: Any, field_name: str) -> bool:
     if isinstance(value, bool):
         return value
@@ -94,21 +77,12 @@ def parse_bool(value: Any, field_name: str) -> bool:
     if isinstance(value, (int, float)):
         return bool(value)
     raise ValueError(f"{field_name} 必须是布尔值")
-
-
-def build_default_emoji(
-    *,
-    should_delete: bool,
-    recommended_translation: str,
-    original_translation: str,
-) -> str:
+def build_default_emoji(*, should_delete: bool, recommended_translation: str, original_translation: str) -> str:
     if should_delete:
         return "🗑️"
     if recommended_translation and recommended_translation != original_translation:
         return "⚠️"
     return "✅"
-
-
 def normalize_review_item(model_item: dict[str, Any], source_entry: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(model_item, dict):
         raise ValueError("模型输出项必须是对象")
@@ -143,6 +117,7 @@ def normalize_review_item(model_item: dict[str, Any], source_entry: dict[str, An
         "original_translation": original_translation,
         "recommended_translation": "" if should_delete else recommended_translation,
         "category": normalize_text(source_entry["category"]),
+        "context_excerpt": normalize_text(source_entry.get("context"))[:CONTEXT_EXCERPT_LIMIT],
         "recommended_info": normalized_info,
         "is_character": parse_bool(source_entry["is_character"], "is_character"),
         "should_delete": should_delete,
@@ -150,8 +125,6 @@ def normalize_review_item(model_item: dict[str, Any], source_entry: dict[str, An
         "judgment_emoji": emoji,
         "justification": justification,
     }
-
-
 def flatten_completed_batches(
     completed_batches: list[tuple[int, list[dict[str, Any]]]],
     total_entries: int,
@@ -168,14 +141,55 @@ def flatten_completed_batches(
     if missing:
         raise ValueError(f"存在未填充的批次结果: {missing}")
     return [item for item in ordered if item is not None]
-
-
 def get_effective_translation(entry: dict[str, Any]) -> str:
     return normalize_text(
         entry.get("recommended_translation") or entry.get("original_translation") or ""
     )
-
-
+CHARACTER_PARTICLE_SUFFIXES = ("이랑", "이가", "한테", "에게", "랑", "이", "가", "은", "는", "을", "를")
+MIN_SHORT_NAME_LENGTH, FULL_NAME_LENGTH = 2, 3
+def strip_character_particle(term: str) -> str:
+    for suffix in CHARACTER_PARTICLE_SUFFIXES:
+        if term.endswith(suffix):
+            stem = term[: -len(suffix)]
+            if len(stem) >= MIN_SHORT_NAME_LENGTH:
+                return stem
+    return ""
+def get_character_core(term: str, *, stop_at_full_name: bool = False) -> str:
+    current = term
+    while True:
+        if stop_at_full_name and len(current) <= FULL_NAME_LENGTH:
+            return current
+        stripped = strip_character_particle(current)
+        if not stripped:
+            return current
+        current = stripped
+def is_particle_alias(short: dict[str, Any], full: dict[str, Any]) -> bool:
+    if not (short["is_character"] and full["is_character"]):
+        return False
+    short_term = short["korean_term"]
+    short_core = get_character_core(short_term)
+    long_core = get_character_core(full["korean_term"], stop_at_full_name=True)
+    if len(short_core) != MIN_SHORT_NAME_LENGTH or len(long_core) != FULL_NAME_LENGTH:
+        return False
+    if short_core != long_core[1:]:
+        return False
+    if short_term == short_core and len(short_term) >= FULL_NAME_LENGTH:
+        return False
+    return len(short["translation"]) < len(full["translation"])
+def order_consistency_pair(first: dict[str, Any], second: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    first_term = first["korean_term"]
+    second_term = second["korean_term"]
+    if not first_term or first_term == second_term:
+        return None
+    if first_term in second_term:
+        return first, second
+    if second_term in first_term:
+        return second, first
+    if is_particle_alias(first, second):
+        return first, second
+    if is_particle_alias(second, first):
+        return second, first
+    return None
 def find_consistency_issues(data: list[dict[str, Any]]) -> list[dict[str, Any]]:
     active = []
     for item in data:
@@ -197,31 +211,30 @@ def find_consistency_issues(data: list[dict[str, Any]]) -> list[dict[str, Any]]:
     issues = []
     seen = set()
     for index, short in enumerate(active):
-        short_term = short["korean_term"]
-        short_translation = short["translation"]
         for long_item in active[index + 1 :]:
-            long_term = long_item["korean_term"]
-            long_translation = long_item["translation"]
-            if short_term and short_term != long_term and short_term in long_term:
-                key = (short_term, long_term)
-                if short_translation not in long_translation and key not in seen:
-                    seen.add(key)
-                    issues.append(
-                        {
-                            "short_term": short_term,
-                            "short_translation": short_translation,
-                            "short_is_character": short["is_character"],
-                            "long_term": long_term,
-                            "long_translation": long_translation,
-                            "long_is_character": long_item["is_character"],
-                            "problem": (
-                                f"'{short_translation}' 不是 '{long_translation}' 的子串"
-                            ),
-                        }
-                    )
+            pair = order_consistency_pair(short, long_item)
+            if not pair:
+                continue
+            short_item, long_match = pair
+            short_term = short_item["korean_term"]
+            short_translation = short_item["translation"]
+            long_term = long_match["korean_term"]
+            long_translation = long_match["translation"]
+            key = (short_term, long_term)
+            if short_translation not in long_translation and key not in seen:
+                seen.add(key)
+                issues.append(
+                    {
+                        "short_term": short_term,
+                        "short_translation": short_translation,
+                        "short_is_character": short_item["is_character"],
+                        "long_term": long_term,
+                        "long_translation": long_translation,
+                        "long_is_character": long_match["is_character"],
+                        "problem": f"'{short_translation}' 不是 '{long_translation}' 的子串",
+                    }
+                )
     return issues
-
-
 def merge_result_lists(
     base_results: list[dict[str, Any]],
     updates: list[dict[str, Any]],
@@ -254,8 +267,6 @@ def merge_result_lists(
             seen.add(term)
 
     return merged
-
-
 def normalize_fix_suggestions(items: list[dict[str, Any]]) -> dict[str, list[str]]:
     fixes = {}
     for item in items:

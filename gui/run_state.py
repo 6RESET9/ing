@@ -10,6 +10,10 @@ import uuid
 
 STATE_FILE = ".gui_run_state.json"
 ARTIFACT_DIR = ".run_artifacts"
+LEGACY_STATE_FILE = ".gui_run_state.json"
+STATE_REL_PATH = os.path.join(ARTIFACT_DIR, STATE_FILE)
+LEGACY_EXCEL_DUPLICATE_FILES = ("final_output.xlsx", "log_output.xlsx")
+NON_CACHED_ARTIFACT_KEYS = {"final_output", "log_output"}
 STAGE_KEYS = ("1", "2")
 LEGACY_PHASE_KEYS = ("1", "2", "3", "4")
 
@@ -152,10 +156,36 @@ def _normalize_state(data):
 
 
 def get_state_path(work_dir):
-    return os.path.join(work_dir, STATE_FILE)
+    return os.path.join(work_dir, STATE_REL_PATH)
+
+
+def get_legacy_state_path(work_dir):
+    return os.path.join(work_dir, LEGACY_STATE_FILE)
+
+
+def _ensure_state_dir(work_dir):
+    os.makedirs(os.path.dirname(get_state_path(work_dir)), exist_ok=True)
+
+
+def _migrate_legacy_state_file(work_dir):
+    state_path = get_state_path(work_dir)
+    legacy_path = get_legacy_state_path(work_dir)
+    if not os.path.exists(legacy_path):
+        return
+    _ensure_state_dir(work_dir)
+    if not os.path.exists(state_path):
+        shutil.move(legacy_path, state_path)
+        return
+    legacy_backup_path = os.path.join(
+        work_dir,
+        ARTIFACT_DIR,
+        ".gui_run_state.legacy.json",
+    )
+    shutil.move(legacy_path, legacy_backup_path)
 
 
 def load_run_state(work_dir):
+    _migrate_legacy_state_file(work_dir)
     path = get_state_path(work_dir)
     if not os.path.exists(path):
         return copy.deepcopy(DEFAULT_STATE)
@@ -164,7 +194,9 @@ def load_run_state(work_dir):
 
 
 def save_run_state(work_dir, state):
+    _migrate_legacy_state_file(work_dir)
     path = get_state_path(work_dir)
+    _ensure_state_dir(work_dir)
     with open(path, "w", encoding="utf-8") as file_obj:
         json.dump(_normalize_state(state), file_obj, ensure_ascii=False, indent=2)
 
@@ -270,6 +302,8 @@ def workdir_relative_path(work_dir, path):
 def cache_artifact(work_dir, source_path, artifact_key):
     if not source_path:
         return None
+    if artifact_key in NON_CACHED_ARTIFACT_KEYS:
+        return None
     source_abs = source_path
     if not os.path.isabs(source_abs):
         source_abs = os.path.join(work_dir, source_abs)
@@ -281,6 +315,18 @@ def cache_artifact(work_dir, source_path, artifact_key):
     os.makedirs(os.path.dirname(cache_abs), exist_ok=True)
     shutil.copy2(source_abs, cache_abs)
     return cache_rel
+
+
+def cleanup_legacy_excel_duplicates(work_dir):
+    if not work_dir or not os.path.isdir(work_dir):
+        return
+    for filename in LEGACY_EXCEL_DUPLICATE_FILES:
+        for path in (
+            os.path.join(work_dir, filename),
+            os.path.join(work_dir, ARTIFACT_DIR, filename),
+        ):
+            if os.path.exists(path):
+                os.remove(path)
 
 
 def save_artifact(work_dir, state, run_id, artifact_key, artifact_path, mark_success=False):

@@ -1,6 +1,6 @@
 import unittest
 
-from glossary_helper import build_log_entry
+from glossary.helper import build_log_entry
 
 
 class BuildLogEntryTests(unittest.TestCase):

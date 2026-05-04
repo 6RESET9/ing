@@ -1,22 +1,14 @@
 # -*- coding: utf-8 -*-
 """四个页面 UI — 卡片风格布局（v2 Stepper 版）。"""
 
-import csv
 import os
 import time
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QApplication,
-    QCheckBox,
     QComboBox,
-    QDialog,
     QFileDialog,
-    QFrame,
-    QGraphicsDropShadowEffect,
     QGridLayout,
-    QHeaderView,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -25,244 +17,26 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QSpinBox,
-    QTableWidget,
-    QTableWidgetItem,
-    QTextBrowser,
     QVBoxLayout,
     QWidget,
 )
 
-from gui_config import load_gui_config, save_gui_config
-from gui_prompt_state import (
+from gui.common import CardFrame, _card_buttons, _field_label, _section_title, _separator
+from gui.fixes_dialog import FixesDetailDialog
+from gui.log_tab import LogTab
+from gui.stepper import StepperWidget
+from gui.config import load_gui_config, save_gui_config
+from gui.prompt_state import (
     get_background_draft,
     set_background_draft,
     write_runtime_background,
 )
-from gui_styles import LOG_COLORS
-from gui_widgets import WheelLockedPlainTextEdit
+from gui.widgets import WheelLockedPlainTextEdit
 from glossary_review import (
     CONSISTENCY_POLICY_TEMPLATE,
     REVIEW_POLICY_TEMPLATE,
     normalize_policy_text,
 )
-
-
-# ---------------------------------------------------------------------------
-# 公共组件
-# ---------------------------------------------------------------------------
-class CardFrame(QFrame):
-    """带圆角、柔和阴影的卡片容器。"""
-
-    def __init__(self, title="", parent=None):
-        super().__init__(parent)
-        self.setObjectName("card")
-        self._layout = QVBoxLayout(self)
-        self._layout.setContentsMargins(20, 18, 20, 18)
-        self._layout.setSpacing(10)
-
-        if title:
-            lbl = QLabel(title)
-            lbl.setObjectName("cardTitle")
-            self._layout.addWidget(lbl)
-
-        shadow = QGraphicsDropShadowEffect(self)
-        shadow.setBlurRadius(18)
-        shadow.setOffset(0, 2)
-        shadow.setColor(QColor(0, 0, 0, 12))
-        self.setGraphicsEffect(shadow)
-
-    def add_widget(self, widget):
-        self._layout.addWidget(widget)
-
-    def add_layout(self, layout):
-        self._layout.addLayout(layout)
-
-
-def _field_label(text):
-    """灰色小号字段标签。"""
-    lbl = QLabel(text)
-    lbl.setObjectName("fieldLabel")
-    return lbl
-
-
-def _section_title(text):
-    """区段加粗标题。"""
-    lbl = QLabel(text)
-    lbl.setObjectName("sectionTitle")
-    return lbl
-
-
-def _separator():
-    """水平分隔线。"""
-    line = QFrame()
-    line.setObjectName("separator")
-    line.setFrameShape(QFrame.Shape.HLine)
-    line.setFrameShadow(QFrame.Shadow.Plain)
-    line.setFixedHeight(1)
-    return line
-
-
-def _card_buttons(save_slot, reset_slot):
-    """卡片底部右对齐的 [重置] [保存] 按钮行。"""
-    row = QHBoxLayout()
-    row.addStretch()
-    btn_reset = QPushButton("重置")
-    btn_reset.setProperty("ghost", True)
-    btn_reset.setProperty("small", True)
-    btn_reset.clicked.connect(reset_slot)
-    btn_save = QPushButton("\U0001F4BE 保存")
-    btn_save.setProperty("small", True)
-    btn_save.clicked.connect(save_slot)
-    row.addWidget(btn_reset)
-    row.addWidget(btn_save)
-    return row
-
-
-# ---------------------------------------------------------------------------
-# Stepper 步骤条
-# ---------------------------------------------------------------------------
-class StepperWidget(QWidget):
-    """两阶段流水线步骤条，支持点击切换选中状态。"""
-
-    _CIRCLE_STYLES = {
-        "pending": "background:#E5E7EB; color:#9CA3AF;",
-        "selected": "background:#6366F1; color:#FFFFFF;",
-        "active": "background:#4F46E5; color:#FFFFFF;",
-        "completed": "background:#10B981; color:#FFFFFF;",
-    }
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self._stages = [
-            {"key": 1, "label": "批量审查", "selected": True, "status": "pending"},
-            {"key": 2, "label": "一致性校对", "selected": True, "status": "pending"},
-        ]
-        self._circles = []
-        self._labels = []
-        self._connectors = []
-        self._interactive = True
-        self._build_ui()
-        self._refresh()
-
-    def _build_ui(self):
-        grid = QGridLayout(self)
-        grid.setContentsMargins(8, 12, 8, 8)
-        grid.setHorizontalSpacing(0)
-        grid.setVerticalSpacing(6)
-
-        col = 0
-        for i, stage in enumerate(self._stages):
-            circle = QLabel(str(stage["key"]))
-            circle.setFixedSize(32, 32)
-            circle.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            circle.setCursor(Qt.CursorShape.PointingHandCursor)
-            circle.mousePressEvent = lambda e, idx=i: self._on_click(idx)
-            self._circles.append(circle)
-
-            label = QLabel(stage["label"])
-            label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            self._labels.append(label)
-
-            grid.addWidget(circle, 0, col, Qt.AlignmentFlag.AlignCenter)
-            grid.addWidget(label, 1, col, Qt.AlignmentFlag.AlignCenter)
-            col += 1
-
-            if i < len(self._stages):
-                conn = QWidget()
-                conn.setFixedHeight(2)
-                conn.setMinimumWidth(40)
-                self._connectors.append(conn)
-                grid.addWidget(conn, 0, col, Qt.AlignmentFlag.AlignVCenter)
-                grid.setColumnStretch(col, 1)
-                col += 1
-
-        self._done_circle = QLabel("✓")
-        self._done_circle.setFixedSize(32, 32)
-        self._done_circle.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._done_label = QLabel("完成")
-        self._done_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        grid.addWidget(self._done_circle, 0, col, Qt.AlignmentFlag.AlignCenter)
-        grid.addWidget(self._done_label, 1, col, Qt.AlignmentFlag.AlignCenter)
-
-    def _on_click(self, idx):
-        if not self._interactive:
-            return
-        self._stages[idx]["selected"] = not self._stages[idx]["selected"]
-        self._refresh()
-
-    def set_interactive(self, enabled):
-        self._interactive = enabled
-        cursor = Qt.CursorShape.PointingHandCursor if enabled else Qt.CursorShape.ArrowCursor
-        for c in self._circles:
-            c.setCursor(cursor)
-
-    def get_selected_stages(self):
-        return [s["key"] for s in self._stages if s["selected"]]
-
-    def set_stage_status(self, stage_key, status):
-        for s in self._stages:
-            if s["key"] == stage_key:
-                s["status"] = status
-                break
-        self._refresh()
-
-    def get_stage_status(self, stage_key):
-        for stage in self._stages:
-            if stage["key"] == stage_key:
-                return stage["status"]
-        return "pending"
-
-    def set_selected_stages(self, selected_stages):
-        selected = set(selected_stages or [])
-        for s in self._stages:
-            s["selected"] = s["key"] in selected
-        self._refresh()
-
-    def reset(self, keep_selection=False):
-        for s in self._stages:
-            s["status"] = "pending"
-            if not keep_selection:
-                s["selected"] = True
-        self._refresh()
-
-    def _circle_qss(self, variant):
-        base = self._CIRCLE_STYLES.get(variant, self._CIRCLE_STYLES["pending"])
-        return f"border-radius:16px; font-size:14px; font-weight:bold; {base}"
-
-    def _refresh(self):
-        for i, stage in enumerate(self._stages):
-            st = stage["status"]
-            sel = stage["selected"]
-            if st == "completed":
-                self._circles[i].setText("✓")
-                self._circles[i].setStyleSheet(self._circle_qss("completed"))
-                self._labels[i].setStyleSheet("font-size:13px; color:#10B981; font-weight:bold;")
-            elif st == "active":
-                self._circles[i].setText(str(stage["key"]))
-                self._circles[i].setStyleSheet(self._circle_qss("active"))
-                self._labels[i].setStyleSheet("font-size:13px; color:#4F46E5; font-weight:bold;")
-            elif sel:
-                self._circles[i].setText(str(stage["key"]))
-                self._circles[i].setStyleSheet(self._circle_qss("selected"))
-                self._labels[i].setStyleSheet("font-size:13px; color:#1F2937;")
-            else:
-                self._circles[i].setText(str(stage["key"]))
-                self._circles[i].setStyleSheet(self._circle_qss("pending"))
-                self._labels[i].setStyleSheet("font-size:13px; color:#9CA3AF;")
-
-        for i, conn in enumerate(self._connectors):
-            if i < len(self._stages) and self._stages[i]["status"] == "completed":
-                conn.setStyleSheet("background:#10B981;")
-            else:
-                conn.setStyleSheet("background:#D1D5DB;")
-
-        all_done = all(s["status"] == "completed" for s in self._stages)
-        if all_done:
-            self._done_circle.setStyleSheet(self._circle_qss("completed"))
-            self._done_label.setStyleSheet("font-size:13px; color:#10B981; font-weight:bold;")
-        else:
-            self._done_circle.setStyleSheet(self._circle_qss("pending"))
-            self._done_label.setStyleSheet("font-size:13px; color:#9CA3AF;")
 
 
 # =========================================================================
@@ -500,7 +274,7 @@ class SettingsTab(QWidget):
     # -- API 测试 --
     def _test_api(self, section):
         self._save_api()
-        from gui_worker import ConnectionTestWorker
+        from gui.worker import ConnectionTestWorker
 
         if section == "review_api":
             btn, lbl = self.btn_test_r, self.lbl_test_r
@@ -801,142 +575,13 @@ class PromptTab(QWidget):
         self.main_window.statusBar().showMessage("一致性策略已重置", 3000)
 
 
-# =========================================================================
-# 页面 3: 校对（核心操作页）
-# =========================================================================
-class FixesDetailDialog(QDialog):
-    """修正明细弹窗 — 现代表格风格。"""
-
-    def __init__(self, items, parent=None):
-        super().__init__(parent)
-        self._items = list(items or [])
-        self.setWindowTitle("LLM 修正明细")
-        self.resize(920, 560)
-        self._build_ui()
-
-    def _build_ui(self):
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 20, 20, 16)
-        layout.setSpacing(0)
-
-        # 表格
-        self.table = QTableWidget(len(self._items), 4, self)
-        self.table.setHorizontalHeaderLabels(["术语", "原译文", "新译文", "原因"])
-        self.table.verticalHeader().setVisible(False)
-        self.table.setAlternatingRowColors(True)
-        self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectItems)
-        self.table.setSelectionMode(QTableWidget.SelectionMode.ExtendedSelection)
-        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        self.table.setShowGrid(False)
-        self.table.horizontalHeader().setDefaultAlignment(
-            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
-        )
-        # 列宽可拖拽调整（类似 Excel），最后一列拉伸填满
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
-        self.table.horizontalHeader().setStretchLastSection(True)
-        self.table.horizontalHeader().setMinimumSectionSize(60)
-        self.table.setColumnWidth(0, 100)   # 术语
-        self.table.setColumnWidth(1, 100)   # 原译文
-        self.table.setColumnWidth(2, 120)   # 新译文
-        # 第 3 列（原因）自动拉伸
-        self.table.verticalHeader().setDefaultSectionSize(42)
-
-        for row, item in enumerate(self._items):
-            self.table.setItem(row, 0, QTableWidgetItem(str(item.get("korean_term", ""))))
-            self.table.setItem(row, 1, QTableWidgetItem(str(item.get("previous_translation", ""))))
-            self.table.setItem(row, 2, QTableWidgetItem(str(item.get("recommended_translation", ""))))
-            self.table.setItem(row, 3, QTableWidgetItem(str(item.get("reason", ""))))
-
-        # Ctrl+C 复制选中单元格
-        shortcut = QShortcut(QKeySequence.StandardKey.Copy, self.table)
-        shortcut.activated.connect(self._copy_selection)
-
-        layout.addWidget(self.table)
-
-        # 底部操作栏 — 白底 + 顶边框
-        footer = QWidget()
-        footer.setStyleSheet(
-            "background: #FFFFFF; border-top: 1px solid #E5E7EB; padding: 0;"
-        )
-        btn_row = QHBoxLayout(footer)
-        btn_row.setContentsMargins(4, 10, 4, 4)
-
-        btn_copy = QPushButton("\U0001F4CB 复制为TSV")
-        btn_copy.setProperty("secondary", True)
-        btn_copy.clicked.connect(self._copy_tsv)
-        btn_export = QPushButton("\U0001F4E5 导出CSV")
-        btn_export.setProperty("secondary", True)
-        btn_export.clicked.connect(self._export_csv)
-        btn_close = QPushButton("关闭")
-        btn_close.setProperty("secondary", True)
-        btn_close.clicked.connect(self.accept)
-
-        btn_row.addWidget(btn_copy)
-        btn_row.addWidget(btn_export)
-        btn_row.addStretch()
-        btn_row.addWidget(btn_close)
-        layout.addWidget(footer)
-
-    def _copy_tsv(self):
-        lines = ["术语\t原译文\t新译文\t原因"]
-        for item in self._items:
-            lines.append(
-                "\t".join(
-                    [
-                        str(item.get("korean_term", "")),
-                        str(item.get("previous_translation", "")),
-                        str(item.get("recommended_translation", "")),
-                        str(item.get("reason", "")),
-                    ]
-                )
-            )
-        QApplication.clipboard().setText("\n".join(lines))
-
-    def _export_csv(self):
-        path, _ = QFileDialog.getSaveFileName(
-            self,
-            "导出修正明细",
-            "fixes_summary.csv",
-            "CSV 文件 (*.csv)",
-        )
-        if not path:
-            return
-        with open(path, "w", encoding="utf-8-sig", newline="") as file_obj:
-            writer = csv.writer(file_obj)
-            writer.writerow(["术语", "原译文", "新译文", "原因"])
-            for item in self._items:
-                writer.writerow(
-                    [
-                        item.get("korean_term", ""),
-                        item.get("previous_translation", ""),
-                        item.get("recommended_translation", ""),
-                        item.get("reason", ""),
-                    ]
-                )
-
-    def _copy_selection(self):
-        """Ctrl+C: 将选中单元格按行列顺序复制为 tab 分隔文本。"""
-        selection = self.table.selectedIndexes()
-        if not selection:
-            return
-        rows = sorted(set(idx.row() for idx in selection))
-        cols = sorted(set(idx.column() for idx in selection))
-        lines = []
-        for r in rows:
-            cells = []
-            for c in cols:
-                item = self.table.item(r, c)
-                cells.append(item.text() if item else "")
-            lines.append("\t".join(cells))
-        QApplication.clipboard().setText("\n".join(lines))
-
-
 class ReviewTab(QWidget):
     def __init__(self, main_window, parent=None):
         super().__init__(parent)
         self.main_window = main_window
         self._worker = None
         self._fixes_items = []
+        self._manual_review_items = []
         self._start_time = 0.0
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._update_elapsed)
@@ -1005,9 +650,14 @@ class ReviewTab(QWidget):
         self.btn_show_fixes.setProperty("secondary", True)
         self.btn_show_fixes.setEnabled(False)
         self.btn_show_fixes.clicked.connect(self._show_fixes_dialog)
+        self.btn_manual_review = QPushButton("需要人工审查")
+        self.btn_manual_review.setProperty("secondary", True)
+        self.btn_manual_review.setEnabled(False)
+        self.btn_manual_review.clicked.connect(self._show_manual_review_dialog)
         res_btns.addWidget(btn_open)
         res_btns.addWidget(self.btn_retry)
         res_btns.addWidget(self.btn_show_fixes)
+        res_btns.addWidget(self.btn_manual_review)
         res_btns.addStretch()
         card_res.add_layout(res_btns)
         layout.addWidget(card_res)
@@ -1027,7 +677,7 @@ class ReviewTab(QWidget):
             QMessageBox.warning(self, "提示", "请至少选择一个执行阶段（点击步骤圆圈）")
             return
 
-        from gui_worker import has_resumable_task, validate_stage_options
+        from gui.worker import has_resumable_task, validate_stage_options
 
         validation_message = validate_stage_options(stages)
         if validation_message:
@@ -1064,7 +714,7 @@ class ReviewTab(QWidget):
             return
 
         self.main_window.settings_tab.save_config()
-        from gui_worker import has_resumable_task
+        from gui.worker import has_resumable_task
 
         if not has_resumable_task(work_dir):
             QMessageBox.information(self, "提示", "当前没有可继续的任务")
@@ -1098,7 +748,7 @@ class ReviewTab(QWidget):
         self._start_worker(work_dir, options, "=== 重试失败条目 ===")
 
     def _start_worker(self, work_dir, options, start_log):
-        from gui_worker import PipelineWorker
+        from gui.worker import PipelineWorker
 
         self._worker = PipelineWorker(
             self.main_window.get_config_path(), work_dir, options
@@ -1115,7 +765,10 @@ class ReviewTab(QWidget):
         self.btn_stop.setEnabled(True)
         self.btn_retry.setVisible(False)
         self._fixes_items = []
+        self._manual_review_items = []
         self.btn_show_fixes.setEnabled(False)
+        self.btn_manual_review.setEnabled(False)
+        self.btn_manual_review.setText("需要人工审查")
         self.stepper.set_interactive(False)
         self.progress_bar.setValue(0)
         self.lbl_action.setText("正在启动...")
@@ -1175,6 +828,9 @@ class ReviewTab(QWidget):
             parts = [f"已完成 (用时 {m}m {s}s)"]
             if "issues_count" in summary:
                 parts.append(f"修正: {summary.get('fixes_count', 0)} 条")
+                manual_count = summary.get("manual_review_count", 0)
+                if manual_count:
+                    parts.append(f"人工审查: {manual_count} 组")
             if "final_output" in summary:
                 parts.append(f"输出: {summary['final_output']}")
             self.lbl_result.setText("  |  ".join(parts))
@@ -1182,9 +838,23 @@ class ReviewTab(QWidget):
 
         self._fixes_items = list(summary.get("fixes_items", []))
         self.btn_show_fixes.setEnabled(bool(self._fixes_items))
+        self._manual_review_items = list(summary.get("manual_review_items", []))
+        manual_count = len(self._manual_review_items)
+        self.btn_manual_review.setEnabled(bool(manual_count))
+        self.btn_manual_review.setText(
+            f"需要人工审查 ({manual_count})" if manual_count else "需要人工审查"
+        )
+        if manual_count and not summary.get("cancelled"):
+            QMessageBox.information(
+                self,
+                "需要人工审查",
+                f"还有 {manual_count} 组一致性问题需要人工确认，可点击“需要人工审查”查看。",
+            )
 
         work_dir = self.main_window.settings_tab.get_work_dir()
-        failed_path = os.path.join(work_dir, "_failed_entries.json") if work_dir else ""
+        from gui.worker import failed_output_path
+
+        failed_path = failed_output_path(work_dir) if work_dir else ""
         self.btn_retry.setVisible(bool(failed_path and os.path.exists(failed_path)))
 
         self.main_window.log_tab.append_log("INFO", f"=== 任务结束 ({m}m {s}s) ===")
@@ -1195,12 +865,17 @@ class ReviewTab(QWidget):
         self.lbl_action.setText("出错")
         self.lbl_result.setText(f"错误: {message[:100]}")
         self._fixes_items = []
+        self._manual_review_items = []
         self.btn_show_fixes.setEnabled(False)
+        self.btn_manual_review.setEnabled(False)
+        self.btn_manual_review.setText("需要人工审查")
         self.main_window.statusBar().showMessage("任务出错")
         self.main_window.log_tab.append_log("ERROR", message)
 
         work_dir = self.main_window.settings_tab.get_work_dir()
-        failed_path = os.path.join(work_dir, "_failed_entries.json") if work_dir else ""
+        from gui.worker import failed_output_path
+
+        failed_path = failed_output_path(work_dir) if work_dir else ""
         self.btn_retry.setVisible(bool(failed_path and os.path.exists(failed_path)))
 
         QMessageBox.critical(self, "任务错误", message)
@@ -1219,7 +894,7 @@ class ReviewTab(QWidget):
         if self._worker and self._worker.isRunning():
             self.btn_continue.setEnabled(False)
             return
-        from gui_worker import has_resumable_task
+        from gui.worker import has_resumable_task
 
         self.btn_continue.setEnabled(has_resumable_task(work_dir))
 
@@ -1240,73 +915,10 @@ class ReviewTab(QWidget):
         dialog = FixesDetailDialog(self._fixes_items, self)
         dialog.exec()
 
-
-# =========================================================================
-# 页面 4: 日志
-# =========================================================================
-class LogTab(QWidget):
-    def __init__(self, main_window, parent=None):
-        super().__init__(parent)
-        self.main_window = main_window
-        self._auto_scroll = True
-        self._build_ui()
-
-    def _build_ui(self):
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 12, 16, 16)
-        layout.setSpacing(0)
-
-        card = CardFrame()
-
-        toolbar = QHBoxLayout()
-        title = QLabel("运行日志")
-        title.setObjectName("cardTitle")
-        toolbar.addWidget(title)
-        toolbar.addStretch()
-        self.chk_scroll = QCheckBox("自动滚动")
-        self.chk_scroll.setChecked(True)
-        self.chk_scroll.toggled.connect(lambda v: setattr(self, "_auto_scroll", v))
-        self.chk_scroll.setStyleSheet("font-size: 12px; color: #6B7280;")
-        toolbar.addWidget(self.chk_scroll)
-        toolbar.addSpacing(8)
-        btn_clear = QPushButton("\U0001F5D1 清空")
-        btn_clear.setProperty("secondary", True)
-        btn_clear.setProperty("small", True)
-        btn_clear.clicked.connect(self._clear_log)
-        toolbar.addWidget(btn_clear)
-        btn_export = QPushButton("\U0001F4E5 导出")
-        btn_export.setProperty("secondary", True)
-        btn_export.setProperty("small", True)
-        btn_export.clicked.connect(self._export_log)
-        toolbar.addWidget(btn_export)
-        card.add_layout(toolbar)
-
-        self.log_browser = QTextBrowser()
-        self.log_browser.setOpenExternalLinks(False)
-        self.log_browser.setMinimumHeight(450)
-        card.add_widget(self.log_browser)
-
-        layout.addWidget(card)
-
-    def append_log(self, level, message):
-        color = LOG_COLORS.get(level, LOG_COLORS["INFO"])
-        ts = time.strftime("%H:%M:%S")
-        tag_html = f'<span style="color:{color}; font-weight:bold;">[{level}]</span>'
-        ts_html = f'<span style="color:#9CA3AF;">{ts}</span>'
-        msg_html = f'<span style="color:#374151;">{message}</span>'
-        self.log_browser.append(f"{tag_html} {ts_html} {msg_html}")
-        if self._auto_scroll:
-            sb = self.log_browser.verticalScrollBar()
-            sb.setValue(sb.maximum())
-
-    def _clear_log(self):
-        self.log_browser.clear()
-
-    def _export_log(self):
-        path, _ = QFileDialog.getSaveFileName(
-            self, "导出日志", "review_log.txt", "文本文件 (*.txt)"
-        )
-        if path:
-            with open(path, "w", encoding="utf-8") as f:
-                f.write(self.log_browser.toPlainText())
-            self.main_window.statusBar().showMessage(f"日志已导出到 {path}", 3000)
+    def _show_manual_review_dialog(self):
+        if not self._manual_review_items:
+            QMessageBox.information(self, "提示", "当前没有需要人工审查的条目")
+            return
+        dialog = FixesDetailDialog(self._manual_review_items, self)
+        dialog.setWindowTitle("需要人工审查")
+        dialog.exec()

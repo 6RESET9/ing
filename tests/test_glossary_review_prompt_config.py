@@ -4,7 +4,7 @@ import shutil
 import unittest
 import uuid
 
-from gui_config import load_gui_config
+from gui.config import load_gui_config
 from glossary_review import (
     CONSISTENCY_POLICY_TEMPLATE,
     FIX_SUGGESTION_PROMPT,

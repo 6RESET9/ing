@@ -4,7 +4,7 @@ import shutil
 import unittest
 import uuid
 
-from gui_prompt_state import (
+from gui.prompt_state import (
     RUNTIME_BACKGROUND_REL_PATH,
     get_background_draft,
     set_background_draft,

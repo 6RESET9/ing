@@ -3,8 +3,11 @@ import shutil
 import uuid
 import unittest
 
-from gui_run_state import (
+from gui.run_state import (
+    cache_artifact,
+    cleanup_legacy_excel_duplicates,
     get_resumable_run,
+    get_state_path,
     load_run_state,
     resolve_artifact_path,
     save_run_state,
@@ -129,6 +132,79 @@ class GuiRunStateTests(unittest.TestCase):
             )
             set_stage_status(state, run_id, 2, "running")
             self.assertEqual("running", state["runs"][run_id]["stage_status"]["2"])
+        finally:
+            self._cleanup_workspace_tmpdir(tmp_dir)
+
+    def test_state_file_is_written_under_run_artifacts(self):
+        tmp_dir = self._create_workspace_tmpdir()
+        try:
+            state, _, _ = start_new_run(
+                tmp_dir,
+                stages=[1],
+                options={"mode": "new"},
+            )
+            save_run_state(tmp_dir, state)
+
+            state_path = get_state_path(tmp_dir)
+            legacy_path = os.path.join(tmp_dir, ".gui_run_state.json")
+            self.assertTrue(os.path.exists(state_path))
+            self.assertFalse(os.path.exists(legacy_path))
+        finally:
+            self._cleanup_workspace_tmpdir(tmp_dir)
+
+    def test_legacy_state_file_is_migrated_into_run_artifacts(self):
+        tmp_dir = self._create_workspace_tmpdir()
+        try:
+            legacy_path = os.path.join(tmp_dir, ".gui_run_state.json")
+            with open(legacy_path, "w", encoding="utf-8") as file_obj:
+                file_obj.write(
+                    '{"active_run":null,"runs":{},"last_success_artifacts":{}}'
+                )
+
+            loaded = load_run_state(tmp_dir)
+
+            self.assertEqual({"active_run": None, "runs": {}, "last_success_artifacts": {}}, loaded)
+            self.assertTrue(os.path.exists(get_state_path(tmp_dir)))
+            self.assertFalse(os.path.exists(legacy_path))
+        finally:
+            self._cleanup_workspace_tmpdir(tmp_dir)
+
+    def test_final_excel_artifacts_are_not_copied_to_alias_files(self):
+        tmp_dir = self._create_workspace_tmpdir()
+        try:
+            final_path = os.path.join(tmp_dir, "glossary_output.xlsx")
+            with open(final_path, "wb") as file_obj:
+                file_obj.write(b"fake")
+
+            cached = cache_artifact(tmp_dir, final_path, "final_output")
+
+            self.assertIsNone(cached)
+            self.assertFalse(
+                os.path.exists(os.path.join(tmp_dir, ".run_artifacts", "final_output.xlsx"))
+            )
+        finally:
+            self._cleanup_workspace_tmpdir(tmp_dir)
+
+    def test_legacy_excel_aliases_are_removed(self):
+        tmp_dir = self._create_workspace_tmpdir()
+        try:
+            artifact_dir = os.path.join(tmp_dir, ".run_artifacts")
+            os.makedirs(artifact_dir, exist_ok=True)
+            for path in (
+                os.path.join(tmp_dir, "final_output.xlsx"),
+                os.path.join(tmp_dir, "log_output.xlsx"),
+                os.path.join(artifact_dir, "final_output.xlsx"),
+                os.path.join(artifact_dir, "log_output.xlsx"),
+            ):
+                with open(path, "wb") as file_obj:
+                    file_obj.write(b"fake")
+
+            cleanup_legacy_excel_duplicates(tmp_dir)
+
+            self.assertFalse(os.path.exists(os.path.join(tmp_dir, "final_output.xlsx")))
+            self.assertFalse(os.path.exists(os.path.join(tmp_dir, "log_output.xlsx")))
+            self.assertFalse(os.path.exists(os.path.join(artifact_dir, "final_output.xlsx")))
+            self.assertFalse(os.path.exists(os.path.join(artifact_dir, "log_output.xlsx")))
         finally:
             self._cleanup_workspace_tmpdir(tmp_dir)
 

@@ -4,21 +4,35 @@
 import argparse
 import json
 import os
-import random
 import re
 import sys
-import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-import glossary_lock
-from glossary_core import (
+from glossary import lock as glossary_lock
+from glossary.core import (
     flatten_completed_batches,
     merge_result_lists,
     normalize_fix_suggestions,
     normalize_review_item,
+    normalize_text,
 )
-from glossary_helper import parse_output_detail
+from glossary.helper import parse_output_detail
+from review.api_client import (
+    API_CALL_MAX_ATTEMPTS,
+    DEFAULT_API_FORMAT,
+    GEMINI_API_FORMAT,
+    OPENAI_API_FORMAT,
+    build_api_request,
+    call_api,
+    call_api_with_retry,
+    extract_response_bundle,
+    log,
+    normalize_api_format,
+    parse_json_response,
+    split_inline_thoughts,
+)
+from review.trace import build_trace_writers, format_debug_trace_entry
 
 REVIEW_POLICY_TEMPLATE = """你是韩中术语审查专家。请逐条审查术语。
 批量审查时优先使用意译，不要混用音译；如已有稳定常用中译，可以保留常见译法。
@@ -34,6 +48,7 @@ REVIEW_POLICY_TEMPLATE = """你是韩中术语审查专家。请逐条审查术�
 - 纯数字或通用编号（第1卷、10班、一年级）
 - 现实通用地名（美国、首尔、京畿道）——除非在作品中有特殊译法
 - 重复词条（仅尊称后缀不同，如"金代理"与"金代理님"）
+- 提取错误，例如：参考文本中的“이사를 다니면서”是韩语“이사搬家”的意思，误判为名词职务“이사理事”→删除“이사”
 注意：即使原译有严重错误，如果该词本质是纯通用词，仍然删除。
 错误示范：열성原译"劣性"有误 → 修正为"狂热" ✗
 正确做法：열성 是形容词 → 直接删除 ✓
@@ -69,6 +84,8 @@ FIX_SUGGESTION_PROMPT = """只能返回 JSON 数组。
   "recommended_translation": "建议新译文",
   "reason": "一句话说明原因"
 }
+同一组不一致问题如果需要修改，必须把该组 short_term 和 long_term 的完整方案一起返回；
+不能只返回其中一个词。没有把握时不要输出修正，留给人工审查。
 如果某条不一致其实合理，不要输出这条，也不要输出数组以外的文字。"""
 
 POLICY_KEY_BY_SECTION = {
@@ -86,263 +103,15 @@ FIXED_PROMPT_BY_SECTION = {
     "consistency_api": FIX_SUGGESTION_PROMPT,
 }
 
-OPENAI_API_FORMAT = "openai"
-GEMINI_API_FORMAT = "gemini"
-DEFAULT_API_FORMAT = OPENAI_API_FORMAT
 DEFAULT_REVIEW_TRACE_TEXT = "_review_debug_trace.txt"
 DEFAULT_CONSISTENCY_TRACE_TEXT = "_consistency_debug_trace.txt"
-API_CALL_MAX_ATTEMPTS = 3
 REVIEW_BATCH_MAX_ATTEMPTS = 3
 
 
-class GlobalRateLimiter:
-    def __init__(self):
-        self._pause_until = 0.0
-        self._lock = threading.Lock()
-
-    def pause_for(self, seconds):
-        deadline = time.monotonic() + max(seconds, 0)
-        with self._lock:
-            self._pause_until = max(self._pause_until, deadline)
-
-    def wait_if_needed(self):
-        while True:
-            with self._lock:
-                remaining = self._pause_until - time.monotonic()
-            if remaining <= 0:
-                return
-            time.sleep(min(remaining, 0.5))
-
-
-rate_limiter = GlobalRateLimiter()
-
-
-def log(message, level="INFO"):
-    print(f"[{level}] {message}", file=sys.stderr, flush=True)
-
-
-class JsonlTraceWriter:
-    """将调试事件以 JSONL 追加写入文件。"""
-
-    def __init__(self, path):
-        self.path = str(path or "").strip()
-        self._lock = threading.Lock()
-
-    def write(self, payload):
-        if not self.path:
-            return
-        data = {"time": time.strftime("%Y-%m-%d %H:%M:%S"), **dict(payload or {})}
-        line = json.dumps(data, ensure_ascii=False)
-        with self._lock:
-            with open(self.path, "a", encoding="utf-8") as file_obj:
-                file_obj.write(f"{line}\n")
-
-
-def _stringify_block(value):
-    if value is None:
-        return ""
-    if isinstance(value, str):
-        return value.strip()
-    return json.dumps(value, ensure_ascii=False, indent=2)
-
-
-def _build_issue_lines(issue_payload):
-    if not isinstance(issue_payload, list):
-        return []
-
-    lines = ["Issues:"]
-    for index, issue in enumerate(issue_payload, start=1):
-        short_entry = issue.get("short_entry") or {}
-        long_entry = issue.get("long_entry") or {}
-        lines.extend(
-            [
-                f"Issue {index}:",
-                f"Short term: {issue.get('short_term', '')}",
-                f"Long term: {issue.get('long_term', '')}",
-                f"Short translation: {short_entry.get('recommended_translation') or short_entry.get('original_translation') or ''}",
-                f"Long translation: {long_entry.get('recommended_translation') or long_entry.get('original_translation') or ''}",
-                f"Short context: {short_entry.get('context', '')}",
-                f"Long context: {long_entry.get('context', '')}",
-            ]
-        )
-    return lines
-
-
-def _build_review_lines(normalized_results):
-    if not isinstance(normalized_results, list):
-        return []
-
-    lines = ["Entries:"]
-    for index, item in enumerate(normalized_results, start=1):
-        lines.extend(
-            [
-                f"Entry {index}:",
-                f"Korean term: {item.get('korean_term', '')}",
-                f"Original translation: {item.get('original_translation', '')}",
-                f"Recommended translation: {item.get('recommended_translation', '')}",
-                f"Category: {item.get('category', '')}",
-                f"Context: {item.get('context', '')}",
-                f"Model opinion: {item.get('justification', '')}",
-            ]
-        )
-    return lines
-
-
-def format_debug_trace_entry(payload):
-    data = {"time": time.strftime("%Y-%m-%d %H:%M:%S"), **dict(payload or {})}
-    lines = [
-        "=" * 80,
-        f"Time: {data['time']}",
-        f"Stage: {data.get('stage', '')}",
-        f"Event: {data.get('event', '')}",
-    ]
-
-    if data.get("batch_index") is not None and data.get("total_batches") is not None:
-        lines.append(
-            f"Batch: {int(data['batch_index']) + 1}/{int(data['total_batches'])}"
-        )
-    if data.get("offset") is not None:
-        lines.append(f"Offset: {data['offset']}")
-    if data.get("attempt") is not None:
-        lines.append(f"Attempt: {data['attempt']}")
-
-    messages = data.get("messages") or []
-    system_parts = []
-    user_parts = []
-    for message in messages:
-        role = str(message.get("role") or "").strip()
-        content = str(message.get("content") or "").strip()
-        if not content:
-            continue
-        if role == "system":
-            system_parts.append(content)
-        elif role == "user":
-            user_parts.append(content)
-
-    if system_parts:
-        lines.extend(["", "System prompt:", "\n\n".join(system_parts)])
-    if user_parts:
-        lines.extend(["", "User prompt:", "\n\n".join(user_parts)])
-
-    issue_lines = _build_issue_lines(data.get("issue_payload"))
-    if issue_lines:
-        lines.extend(["", *issue_lines])
-
-    review_lines = _build_review_lines(data.get("normalized_results"))
-    if review_lines:
-        lines.extend(["", *review_lines])
-
-    normalized_suggestions = data.get("normalized_suggestions")
-    if normalized_suggestions:
-        lines.extend(["", "Model opinion:", _stringify_block(normalized_suggestions)])
-
-    error_text = str(data.get("error") or "").strip()
-    if error_text:
-        lines.extend(["", "Error:", error_text])
-
-    thoughts = str(data.get("thoughts") or "").strip()
-    if thoughts:
-        lines.extend(["", "Thoughts:", thoughts])
-
-    raw_response = _stringify_block(data.get("raw_response"))
-    if raw_response:
-        lines.extend(["", "Raw response:", raw_response])
-
-    parsed_response = data.get("parsed_response")
-    if parsed_response is not None:
-        lines.extend(["", "Parsed response:", _stringify_block(parsed_response)])
-
-    return "\n".join(lines).rstrip() + "\n\n"
-
-
-class TextTraceWriter:
-    """将调试事件以可读文本追加写入文件。"""
-
-    def __init__(self, path):
-        self.path = str(path or "").strip()
-        self._lock = threading.Lock()
-
-    def write(self, payload):
-        if not self.path:
-            return
-        with self._lock:
-            with open(self.path, "a", encoding="utf-8") as file_obj:
-                file_obj.write(format_debug_trace_entry(payload))
-
-
-class CompositeTraceWriter:
-    """同时写入多个调试输出。"""
-
-    def __init__(self, writers):
-        self._writers = [writer for writer in writers if writer]
-
-    def write(self, payload):
-        for writer in self._writers:
-            writer.write(payload)
-
-
-def build_trace_writer(path):
-    trace_path = str(path or "").strip()
-    if not trace_path:
-        return None
-    if trace_path.lower().endswith(".txt"):
-        return TextTraceWriter(trace_path)
-    return JsonlTraceWriter(trace_path)
-
-
-def build_trace_writers(*paths):
-    seen = set()
-    writers = []
-    for path in paths:
-        trace_path = str(path or "").strip()
-        if not trace_path or trace_path in seen:
-            continue
-        seen.add(trace_path)
-        writer = build_trace_writer(trace_path)
-        if writer:
-            writers.append(writer)
-    if not writers:
-        return None
-    if len(writers) == 1:
-        return writers[0]
-    return CompositeTraceWriter(writers)
-
-
-def normalize_api_format(value, base_url=""):
-    text = str(value or "").strip().lower()
-    if text in {OPENAI_API_FORMAT, GEMINI_API_FORMAT}:
-        return text
-
-    base_url_text = str(base_url or "").strip().lower()
-    if base_url_text.endswith("/v1beta") and "/openai" not in base_url_text:
-        return GEMINI_API_FORMAT
-    return DEFAULT_API_FORMAT
-
-
-def split_inline_thoughts(content):
-    text = str(content or "").strip()
-    if not text:
-        return "", ""
-
-    match = re.match(
-        r"^\s*(?:\*\*)?(?:thinking|thoughts)(?:\*\*)?\s*:?\s*"
-        r"(?P<thoughts>.*?)"
-        r"(?=\n\s*(?:\*\*)?(?:translation|answer|output|final answer)(?:\*\*)?\s*:|\n\s*```(?:json)?|\n\s*[\[{])",
-        text,
-        re.IGNORECASE | re.DOTALL,
-    )
-    if not match:
-        return "", text
-
-    thoughts = match.group("thoughts").strip()
-    remaining = text[match.end() :].lstrip()
-    remaining = re.sub(
-        r"^\s*(?:\*\*)?(?:translation|answer|output|final answer)(?:\*\*)?\s*:?\s*",
-        "",
-        remaining,
-        flags=re.IGNORECASE,
-    ).lstrip()
-    return thoughts, remaining or text
+def ensure_parent_dir(path):
+    parent = os.path.dirname(os.path.abspath(path))
+    if parent:
+        os.makedirs(parent, exist_ok=True)
 
 
 def build_system_prompt(fixed_prompt, policy_text=""):
@@ -473,182 +242,6 @@ def load_config(config_path, section_name="review_api"):
         if not str(config.get(key, "")).strip():
             raise ValueError(f"配置缺少字段: {key}")
     return config
-
-
-def build_gemini_contents(messages):
-    contents = []
-    for message in messages:
-        role = str(message.get("role") or "").strip().lower()
-        content = str(message.get("content") or "").strip()
-        if not content or role == "system":
-            continue
-        contents.append(
-            {
-                "role": "model" if role == "assistant" else "user",
-                "parts": [{"text": content}],
-            }
-        )
-    return contents
-
-
-def build_api_request(config, messages):
-    api_format = normalize_api_format(
-        config.get("api_format", ""), config.get("base_url", "")
-    )
-    base_url = config["base_url"].rstrip("/")
-    if api_format == GEMINI_API_FORMAT:
-        payload = {
-            "contents": build_gemini_contents(messages),
-            "generationConfig": {
-                "temperature": 0.1,
-                "thinkingConfig": {"includeThoughts": True},
-            },
-        }
-        system_prompt = "\n\n".join(
-            str(message.get("content") or "").strip()
-            for message in messages
-            if str(message.get("role") or "").strip().lower() == "system"
-            and str(message.get("content") or "").strip()
-        )
-        if system_prompt:
-            payload["systemInstruction"] = {"parts": [{"text": system_prompt}]}
-        return {
-            "url": f"{base_url}/models/{config['model']}:generateContent",
-            "data": json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-            "headers": {
-                "Authorization": f"Bearer {config['api_key']}",
-                "x-goog-api-key": config["api_key"],
-                "Content-Type": "application/json",
-            },
-        }
-
-    payload = {
-        "model": config["model"],
-        "messages": messages,
-        "temperature": 0.1,
-    }
-    return {
-        "url": f"{base_url}/chat/completions",
-        "data": json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-        "headers": {
-            "Authorization": f"Bearer {config['api_key']}",
-            "Content-Type": "application/json",
-        },
-    }
-
-
-def extract_response_bundle(payload, api_format):
-    normalized_format = normalize_api_format(api_format)
-    if normalized_format == GEMINI_API_FORMAT:
-        candidates = payload.get("candidates") or []
-        if not candidates:
-            raise RuntimeError("Gemini 响应缺少 candidates")
-        parts = ((candidates[0] or {}).get("content") or {}).get("parts") or []
-        thought_parts = []
-        content_parts = []
-        for part in parts:
-            text = str(part.get("text") or "").strip()
-            if not text:
-                continue
-            if part.get("thought"):
-                thought_parts.append(text)
-            else:
-                content_parts.append(text)
-        raw_content = "\n\n".join(content_parts).strip()
-        content = raw_content
-        if not content:
-            raise RuntimeError("Gemini 响应缺少正文内容")
-        inline_thoughts, content = split_inline_thoughts(content)
-        return {
-            "content": content,
-            "thoughts": "\n\n".join(thought_parts).strip() or inline_thoughts,
-            "raw_content": raw_content,
-            "raw_payload": payload,
-        }
-
-    choices = payload.get("choices") or []
-    if not choices:
-        raise RuntimeError("OpenAI 响应缺少 choices")
-    message = (choices[0] or {}).get("message") or {}
-    raw_content = str(message.get("content") or "").strip()
-    if not raw_content:
-        raise RuntimeError("OpenAI 响应缺少 message.content")
-    content = raw_content
-    inline_thoughts, content = split_inline_thoughts(content)
-    return {
-        "content": content,
-        "thoughts": inline_thoughts,
-        "raw_content": raw_content,
-        "raw_payload": payload,
-    }
-
-
-def call_api(config, messages, timeout=120):
-    import ssl
-    import urllib.error
-    import urllib.request
-
-    request_payload = build_api_request(config, messages)
-    request = urllib.request.Request(
-        url=request_payload["url"],
-        data=request_payload["data"],
-        headers=request_payload["headers"],
-        method="POST",
-    )
-
-    try:
-        with urllib.request.urlopen(
-            request, timeout=timeout, context=ssl.create_default_context()
-        ) as response:
-            payload = json.loads(response.read().decode("utf-8"))
-        return extract_response_bundle(payload, config.get("api_format", ""))
-    except urllib.error.HTTPError as error:
-        body = error.read().decode("utf-8", errors="replace")[:200]
-        raise RuntimeError(f"HTTP {error.code}: {body}") from error
-
-
-def call_api_with_retry(config, messages, max_attempts=API_CALL_MAX_ATTEMPTS):
-    for attempt in range(max_attempts):
-        rate_limiter.wait_if_needed()
-        try:
-            return call_api(config, messages)
-        except Exception as error:
-            error_text = str(error)
-            is_rate_limit = "429" in error_text or "too many" in error_text.lower()
-            if is_rate_limit:
-                wait_seconds = (10 * (2**attempt)) + random.uniform(0, 2)
-                log(f"命中 429，暂停 {wait_seconds:.1f}s 后重试", "WARN")
-                rate_limiter.pause_for(wait_seconds)
-                rate_limiter.wait_if_needed()
-            elif attempt < max_attempts - 1:
-                wait_seconds = (2**attempt) + random.uniform(0, 1)
-                log(f"API 调用失败，{wait_seconds:.1f}s 后重试: {error_text[:120]}", "WARN")
-                time.sleep(wait_seconds)
-            else:
-                raise
-    raise RuntimeError("API 调用重试后仍失败")
-
-
-def parse_json_response(text):
-    if not text:
-        return None
-    stripped = text.strip()
-    fenced = re.search(r"```(?:json)?\s*(.*?)```", stripped, re.DOTALL)
-    if fenced:
-        stripped = fenced.group(1).strip()
-
-    try:
-        return json.loads(stripped)
-    except json.JSONDecodeError:
-        pass
-
-    match = re.search(r"(\[.*\])", stripped, re.DOTALL)
-    if match:
-        try:
-            return json.loads(match.group(1))
-        except json.JSONDecodeError:
-            return None
-    return None
 
 
 def build_review_prompt(batch, novel_background):
@@ -887,11 +480,15 @@ def build_issue_payload(issues, review_results):
     review_map = {item["korean_term"]: item for item in review_results}
     payload = []
     for issue in issues:
+        short_entry = review_map.get(issue["short_term"], {})
+        long_entry = review_map.get(issue["long_term"], {})
         payload.append(
             {
                 **issue,
-                "short_entry": review_map.get(issue["short_term"], {}),
-                "long_entry": review_map.get(issue["long_term"], {}),
+                "short_entry": short_entry,
+                "long_entry": long_entry,
+                "short_context": short_entry.get("context_excerpt", ""),
+                "long_context": long_entry.get("context_excerpt", ""),
             }
         )
     return payload
@@ -914,6 +511,89 @@ def extract_fix_suggestion_items(raw_items):
     raise ValueError(f"修正建议返回格式异常: {type(raw_items).__name__}")
 
 
+def _translation_after_fixes(term, review_map, suggestions):
+    item = review_map.get(term) or {}
+    if term in suggestions:
+        return normalize_text(suggestions[term][0])
+    return normalize_text(
+        item.get("recommended_translation") or item.get("original_translation")
+    )
+
+
+def _fix_detail(term, suggestions, review_map, reject_reason):
+    item = review_map.get(term) or {}
+    fix = suggestions.get(term) or ["", ""]
+    return {
+        "korean_term": term,
+        "previous_translation": normalize_text(
+            item.get("recommended_translation") or item.get("original_translation")
+        ),
+        "recommended_translation": normalize_text(fix[0]),
+        "reason": f"{reject_reason}: {normalize_text(fix[1])}",
+    }
+
+
+def filter_consistency_fix_suggestions(suggestions, review_results, issues):
+    """Return safe fixes plus rejected AI suggestions for manual review."""
+    result = {"accepted": dict(suggestions or {}), "rejected": []}
+    if not suggestions or not issues:
+        return result
+
+    review_map = {normalize_text(item.get("korean_term")): item for item in review_results}
+    for issue in issues:
+        short_term = normalize_text(issue.get("short_term"))
+        long_term = normalize_text(issue.get("long_term"))
+        touched_terms = [term for term in (short_term, long_term) if term in result["accepted"]]
+        if not touched_terms:
+            continue
+
+        required_terms = [term for term in (short_term, long_term) if term]
+        if any(term not in result["accepted"] for term in required_terms):
+            reject_reason = "未给出整组一致方案"
+            for term in touched_terms:
+                result["rejected"].append(
+                    _fix_detail(term, suggestions, review_map, reject_reason)
+                )
+                result["accepted"].pop(term, None)
+            log(f"跳过未给出整组方案的一致性修正: {short_term} / {long_term}", "WARN")
+            continue
+
+        short_translation = _translation_after_fixes(short_term, review_map, result["accepted"])
+        long_translation = _translation_after_fixes(long_term, review_map, result["accepted"])
+        if short_translation and long_translation and short_translation in long_translation:
+            continue
+
+        reject_reason = "整组修正后仍不一致"
+        for term in touched_terms:
+            result["rejected"].append(
+                _fix_detail(term, suggestions, review_map, reject_reason)
+            )
+            result["accepted"].pop(term, None)
+        log(f"跳过互相矛盾的一致性修正: {short_term} / {long_term}", "WARN")
+    return result
+
+
+def filter_conflicting_fix_suggestions(suggestions, review_results, issues):
+    """Keep only complete pair suggestions that resolve their consistency issue."""
+    return filter_consistency_fix_suggestions(
+        suggestions, review_results, issues
+    )["accepted"]
+
+
+def apply_fix_suggestions_to_review_results(review_results, suggestions):
+    updated = []
+    for item in review_results:
+        new_item = dict(item)
+        term = normalize_text(new_item.get("korean_term"))
+        fix = suggestions.get(term)
+        if fix:
+            recommended_translation = normalize_text(fix[0]) if isinstance(fix, (list, tuple)) else normalize_text(fix)
+            if recommended_translation:
+                new_item["recommended_translation"] = recommended_translation
+        updated.append(new_item)
+    return updated
+
+
 def suggest_consistency_fixes(config, review_results, issues, novel_background, batch_size=20, progress_callback=None):
     if not issues:
         return {}
@@ -925,6 +605,7 @@ def suggest_consistency_fixes(config, review_results, issues, novel_background, 
         )
 
     suggestions = {}
+    rejected_suggestions = []
     for offset in range(0, len(issues), batch_size):
         issue_batch = issues[offset : offset + batch_size]
         payload = build_issue_payload(issue_batch, review_results)
@@ -940,6 +621,7 @@ def suggest_consistency_fixes(config, review_results, issues, novel_background, 
                 "role": "user",
                 "content": (
                     f"作品背景设定（仅供参考）:\n{novel_background[:1000]}\n\n"
+                    "每条问题里的 short_context / long_context 是对应术语的局部上下文摘录。\n\n"
                     f"待判断的一致性问题:\n{json.dumps(payload, ensure_ascii=False, indent=2)}"
                 ),
             },
@@ -969,7 +651,13 @@ def suggest_consistency_fixes(config, review_results, issues, novel_background, 
             if progress_callback:
                 progress_callback(min(offset + batch_size, len(issues)), len(issues))
             continue
-        suggestions.update(normalize_fix_suggestions(suggestion_items))
+        batch_suggestions = normalize_fix_suggestions(suggestion_items)
+        filter_result = filter_consistency_fix_suggestions(
+            batch_suggestions, review_results, issue_batch
+        )
+        filtered_suggestions = filter_result["accepted"]
+        rejected_suggestions.extend(filter_result["rejected"])
+        suggestions.update(filtered_suggestions)
         if trace_writer:
             trace_writer.write(
                 {
@@ -982,13 +670,22 @@ def suggest_consistency_fixes(config, review_results, issues, novel_background, 
                         "raw_response": response_bundle.get("raw_content", response_bundle["content"]),
                         "thoughts": response_bundle.get("thoughts", ""),
                     "parsed_response": raw_items,
-                    "normalized_suggestions": normalize_fix_suggestions(suggestion_items),
+                    "normalized_suggestions": batch_suggestions,
+                    "filtered_suggestions": filtered_suggestions,
+                    "rejected_suggestions": filter_result["rejected"],
                 }
             )
         if progress_callback:
             progress_callback(min(offset + batch_size, len(issues)), len(issues))
 
-    return suggestions
+    final_filter_result = filter_consistency_fix_suggestions(
+        suggestions, review_results, issues
+    )
+    rejected_suggestions.extend(final_filter_result["rejected"])
+    return {
+        "fixes": final_filter_result["accepted"],
+        "manual_review_items": rejected_suggestions,
+    }
 
 
 def parse_review_args(argv):
@@ -1018,12 +715,11 @@ def parse_suggest_args(argv):
     return parser.parse_args(argv)
 
 
-def resolve_retry_base_results_path(args):
-    if not args.retry_failed:
-        return None
-    if args.base_results:
-        return args.base_results
-    if os.path.exists(args.output):
+def resolve_base_results_path(args):
+    base_results = getattr(args, "base_results", None)
+    if base_results:
+        return base_results
+    if getattr(args, "retry_failed", None) and os.path.exists(args.output):
         log(
             f"检测到重跑模式，自动使用现有输出作为基底合并: {args.output}",
             "INFO",
@@ -1036,7 +732,7 @@ def run_review(args, progress_callback=None, cancel_event=None):
     config = load_config(args.config, "review_api")
     batch_size = int(config.get("batch_size", config.get("BATCH_SIZE", 10)))
     max_workers = int(config.get("max_workers", config.get("MAX_WORKERS", 5)))
-    base_results_path = resolve_retry_base_results_path(args)
+    base_results_path = resolve_base_results_path(args)
     trace_writer = None
     if config.get("debug_trace") or config.get("debug_text_trace"):
         trace_writer = build_trace_writers(
@@ -1108,6 +804,7 @@ def run_review(args, progress_callback=None, cancel_event=None):
                     with open(base_results_path, "r", encoding="utf-8") as file_obj:
                         base_results = json.load(file_obj)
                     all_results = merge_result_lists(base_results, all_results)
+                ensure_parent_dir(args.output)
                 with open(args.output, "w", encoding="utf-8") as file_obj:
                     json.dump(all_results, file_obj, ensure_ascii=False, indent=2)
 
@@ -1115,6 +812,7 @@ def run_review(args, progress_callback=None, cancel_event=None):
                 for batch_index in sorted(pending_batch_indices):
                     pending_entries.extend(indexed_batches[batch_index][1])
                 pending_path = os.path.join(os.path.dirname(args.output) or ".", "_pending_entries.json")
+                ensure_parent_dir(pending_path)
                 with open(pending_path, "w", encoding="utf-8") as file_obj:
                     json.dump(pending_entries, file_obj, ensure_ascii=False, indent=2)
 
@@ -1123,6 +821,7 @@ def run_review(args, progress_callback=None, cancel_event=None):
                         os.path.dirname(args.output) or ".",
                         "_failed_entries.json",
                     )
+                    ensure_parent_dir(failed_path)
                     with open(failed_path, "w", encoding="utf-8") as file_obj:
                         json.dump(all_failed, file_obj, ensure_ascii=False, indent=2)
                 log("用户取消任务", "WARN")
@@ -1163,6 +862,7 @@ def run_review(args, progress_callback=None, cancel_event=None):
             base_results = json.load(file_obj)
         all_results = merge_result_lists(base_results, all_results)
 
+    ensure_parent_dir(args.output)
     with open(args.output, "w", encoding="utf-8") as file_obj:
         json.dump(all_results, file_obj, ensure_ascii=False, indent=2)
 
@@ -1172,6 +872,7 @@ def run_review(args, progress_callback=None, cancel_event=None):
 
     if all_failed:
         failed_path = os.path.join(os.path.dirname(args.output) or ".", "_failed_entries.json")
+        ensure_parent_dir(failed_path)
         with open(failed_path, "w", encoding="utf-8") as file_obj:
             json.dump(all_failed, file_obj, ensure_ascii=False, indent=2)
 
@@ -1195,7 +896,14 @@ def run_suggest_fixes(args):
     with open(args.background, "r", encoding="utf-8") as file_obj:
         novel_background = file_obj.read()
 
-    fixes = suggest_consistency_fixes(config, review_results, issues, novel_background)
+    fix_payload = suggest_consistency_fixes(config, review_results, issues, novel_background)
+    if isinstance(fix_payload, dict) and "fixes" in fix_payload:
+        fixes = fix_payload.get("fixes") or {}
+        manual_review_items = fix_payload.get("manual_review_items") or []
+    else:
+        fixes = fix_payload
+        manual_review_items = []
+    ensure_parent_dir(args.output)
     with open(args.output, "w", encoding="utf-8") as file_obj:
         json.dump(fixes, file_obj, ensure_ascii=False, indent=2)
 
@@ -1204,6 +912,7 @@ def run_suggest_fixes(args):
             {
                 "issues": len(issues),
                 "suggested_fixes": len(fixes),
+                "manual_review_count": len(manual_review_items),
                 "output": args.output,
             },
             ensure_ascii=False,

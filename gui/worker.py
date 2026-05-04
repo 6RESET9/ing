@@ -9,8 +9,10 @@ from argparse import Namespace
 
 from PySide6.QtCore import QThread, Signal
 
-from gui_bridge import OutputRedirector
-from gui_run_state import (
+from gui.bridge import OutputRedirector
+from gui.run_state import (
+    ARTIFACT_DIR,
+    cleanup_legacy_excel_duplicates,
     cache_artifact,
     get_resumable_run,
     load_run_state,
@@ -23,12 +25,15 @@ from gui_run_state import (
     workdir_relative_path,
 )
 
+ARTIFACT_REL_DIR = ARTIFACT_DIR
+
 REVIEW_OUTPUT = "_review_results.json"
 RETRY_OUTPUT = "_review_results_retry.json"
 FAILED_OUTPUT = "_failed_entries.json"
 RETRY_INPUT = "_failed_entries_retry_input.json"
 PENDING_OUTPUT = "_pending_entries.json"
 ISSUES_OUTPUT = "_consistency_issues.json"
+REMAINING_ISSUES_OUTPUT = "_remaining_consistency_issues.json"
 FIXES_OUTPUT = "fixes_template.json"
 FINAL_OUTPUT = "glossary_output.xlsx"
 LOG_OUTPUT = "modified.xlsx"
@@ -43,14 +48,86 @@ TRANSIENT_JSON_FILES = (
     FIXES_OUTPUT,
 )
 
+LEGACY_ROOT_ARTIFACT_FILES = (
+    REVIEW_OUTPUT,
+    RETRY_OUTPUT,
+    FAILED_OUTPUT,
+    RETRY_INPUT,
+    PENDING_OUTPUT,
+    ISSUES_OUTPUT,
+    REMAINING_ISSUES_OUTPUT,
+    FIXES_OUTPUT,
+    "_consistency_data.json",
+    "output.json",
+)
+
 LOCAL_ARTIFACT_FILES = {
-    "review_results": (RETRY_OUTPUT, REVIEW_OUTPUT),
-    "issues_output": (ISSUES_OUTPUT,),
-    "fixes_output": (FIXES_OUTPUT,),
-    "pending_entries": (PENDING_OUTPUT,),
+    "review_results": (
+        os.path.join(ARTIFACT_REL_DIR, RETRY_OUTPUT),
+        os.path.join(ARTIFACT_REL_DIR, REVIEW_OUTPUT),
+        RETRY_OUTPUT,
+        REVIEW_OUTPUT,
+    ),
+    "issues_output": (os.path.join(ARTIFACT_REL_DIR, ISSUES_OUTPUT), ISSUES_OUTPUT),
+    "remaining_issues_output": (
+        os.path.join(ARTIFACT_REL_DIR, REMAINING_ISSUES_OUTPUT),
+        REMAINING_ISSUES_OUTPUT,
+    ),
+    "fixes_output": (os.path.join(ARTIFACT_REL_DIR, FIXES_OUTPUT), FIXES_OUTPUT),
+    "pending_entries": (os.path.join(ARTIFACT_REL_DIR, PENDING_OUTPUT), PENDING_OUTPUT),
     "final_output": (FINAL_OUTPUT,),
     "log_output": (LOG_OUTPUT,),
 }
+
+
+def artifact_output_path(work_dir, filename):
+    return os.path.join(work_dir, ARTIFACT_REL_DIR, filename)
+
+
+def artifact_output_rel_path(filename):
+    return os.path.join(ARTIFACT_REL_DIR, filename)
+
+
+def remaining_issues_output_path(work_dir):
+    return artifact_output_path(work_dir, REMAINING_ISSUES_OUTPUT)
+
+
+def failed_output_path(work_dir):
+    return artifact_output_path(work_dir, FAILED_OUTPUT)
+
+
+def stage_output_paths(work_dir):
+    return {
+        REVIEW_OUTPUT: artifact_output_path(work_dir, REVIEW_OUTPUT),
+        RETRY_OUTPUT: artifact_output_path(work_dir, RETRY_OUTPUT),
+        FAILED_OUTPUT: artifact_output_path(work_dir, FAILED_OUTPUT),
+        RETRY_INPUT: artifact_output_path(work_dir, RETRY_INPUT),
+        PENDING_OUTPUT: artifact_output_path(work_dir, PENDING_OUTPUT),
+        ISSUES_OUTPUT: artifact_output_path(work_dir, ISSUES_OUTPUT),
+        REMAINING_ISSUES_OUTPUT: artifact_output_path(work_dir, REMAINING_ISSUES_OUTPUT),
+        FIXES_OUTPUT: artifact_output_path(work_dir, FIXES_OUTPUT),
+    }
+
+
+def _resolve_stage_path(work_dir, filename):
+    return stage_output_paths(work_dir)[filename]
+
+
+def migrate_legacy_root_artifacts(work_dir, filenames=None):
+    """Move old root-level internal JSON files into .run_artifacts."""
+    if not work_dir or not os.path.isdir(work_dir):
+        return
+    artifact_dir = os.path.join(work_dir, ARTIFACT_REL_DIR)
+    os.makedirs(artifact_dir, exist_ok=True)
+    for filename in filenames or LEGACY_ROOT_ARTIFACT_FILES:
+        legacy_path = os.path.join(work_dir, filename)
+        if not os.path.exists(legacy_path):
+            continue
+        artifact_path = artifact_output_path(work_dir, filename)
+        if os.path.exists(artifact_path):
+            os.remove(legacy_path)
+        else:
+            os.replace(legacy_path, artifact_path)
 
 
 def normalize_stages(stages):
@@ -121,18 +198,21 @@ def cleanup_transient_json(work_dir, keep_files=None):
     """清理临时 JSON 文件。"""
     keep_set = set(keep_files or [])
     for filename in TRANSIENT_JSON_FILES:
-        if filename in keep_set:
-            continue
-        path = os.path.join(work_dir, filename)
-        if os.path.exists(path):
-            os.remove(path)
+        for path in (
+            _resolve_stage_path(work_dir, filename),
+            os.path.join(work_dir, filename),
+        ):
+            if filename in keep_set or path in keep_set:
+                continue
+            if os.path.exists(path):
+                os.remove(path)
 
 
 def resolve_local_artifact(work_dir, artifact_key):
     """从工作目录直接发现可用产物文件。"""
     filenames = LOCAL_ARTIFACT_FILES.get(artifact_key, ())
     for filename in filenames:
-        candidate = os.path.join(work_dir, filename)
+        candidate = filename if os.path.isabs(filename) else os.path.join(work_dir, filename)
         if os.path.exists(candidate):
             return candidate
     return None
@@ -219,6 +299,86 @@ def build_fixes_summary(fixes, review_results):
         "fixes_count": len(fixes_items),
         "fixes_items": fixes_items,
     }
+
+
+def build_manual_review_items_from_rejected_fixes(rejected_fixes):
+    """Build visible items from AI fixes that were not safe to apply."""
+    items = []
+    for reason_group, group_items in (rejected_fixes or {}).items():
+        for item in group_items or []:
+            if not isinstance(item, dict):
+                continue
+            korean_term = str(item.get("korean_term") or "").strip()
+            if not korean_term:
+                continue
+            reason = str(item.get("reason") or "").strip()
+            if reason_group and reason_group not in reason:
+                reason = f"{reason_group}: {reason}".strip(": ")
+            items.append(
+                {
+                    "korean_term": korean_term,
+                    "previous_translation": str(
+                        item.get("previous_translation") or ""
+                    ).strip(),
+                    "recommended_translation": str(
+                        item.get("recommended_translation") or ""
+                    ).strip(),
+                    "reason": reason,
+                }
+            )
+    return items
+
+
+def build_manual_review_items(rejected_fixes, review_results=None):
+    """Compatibility wrapper for GUI summary tests."""
+    return build_manual_review_items_from_rejected_fixes(rejected_fixes)
+
+
+def group_rejected_fix_items(items):
+    grouped = {}
+    for item in items or []:
+        if not isinstance(item, dict):
+            continue
+        reason = str(item.get("reason") or "").strip()
+        group_key = reason.split(":", 1)[0].strip() if reason else "需要人工确认"
+        if not group_key:
+            group_key = "需要人工确认"
+        grouped.setdefault(group_key, []).append(item)
+    return grouped
+
+
+def normalize_fix_payload(payload):
+    if not isinstance(payload, dict):
+        return payload or {}, {}
+    if "fixes" not in payload and "manual_review_items" not in payload:
+        return payload, {}
+    rejected_items = payload.get("manual_review_items") or []
+    return payload.get("fixes") or {}, group_rejected_fix_items(rejected_items)
+
+
+def build_manual_review_summary(rejected_fixes, review_results=None):
+    """Build summary data consumed by the review tab."""
+    items = build_manual_review_items_from_rejected_fixes(rejected_fixes)
+    return {
+        "manual_review_count": len(items),
+        "manual_review_items": items,
+    }
+
+
+def build_remaining_issues_summary(issues):
+    if not isinstance(issues, list):
+        issues = []
+    return {
+        "remaining_issues_count": len(issues),
+    }
+
+
+def _legacy_remaining_issue_items(issues, review_results):
+    items = []
+    for issue in issues or []:
+        if not isinstance(issue, dict):
+            continue
+    return items
 
 
 def _extract_stages_from_options(options):
@@ -336,6 +496,8 @@ class PipelineWorker(QThread):
 
     def _prepare_run_context(self):
         mode = str(self.options.get("mode", "new")).strip().lower() or "new"
+        migrate_legacy_root_artifacts(self.work_dir)
+        cleanup_legacy_excel_duplicates(self.work_dir)
         if mode == "continue":
             self._state = load_run_state(self.work_dir)
             self._run_id, self._run_data = get_resumable_run(self._state)
@@ -369,7 +531,10 @@ class PipelineWorker(QThread):
                 if retry_only:
                     cleanup_transient_json(
                         self.work_dir,
-                        keep_files={REVIEW_OUTPUT, FAILED_OUTPUT},
+                        keep_files={
+                            _resolve_stage_path(self.work_dir, REVIEW_OUTPUT),
+                            _resolve_stage_path(self.work_dir, FAILED_OUTPUT),
+                        },
                     )
                 else:
                     cleanup_transient_json(self.work_dir)
@@ -385,6 +550,7 @@ class PipelineWorker(QThread):
         }
 
     def _run_stage1(self, review_mod, context, summary):
+        paths = stage_output_paths(self.work_dir)
         stage_status = self._run_data.get("stage_status", {})
         if stage_status.get("1") == "completed":
             return None
@@ -403,7 +569,7 @@ class PipelineWorker(QThread):
             context["mode"],
             retry_only=retry_only,
             has_pending=bool(pending_path and os.path.exists(pending_path)),
-            has_failed=os.path.exists(FAILED_OUTPUT),
+            has_failed=os.path.exists(paths[FAILED_OUTPUT]),
         )
         args = None
 
@@ -414,25 +580,25 @@ class PipelineWorker(QThread):
                 retry_failed=None,
                 pending_entries=pending_path,
                 background=background,
-                output=REVIEW_OUTPUT,
+                output=paths[REVIEW_OUTPUT],
                 base_results=review_results_path,
                 offset=0,
                 limit=limit,
             )
             self._on_log("INFO", "检测到未完成批次，继续执行阶段一")
         elif stage1_mode == "retry_failed":
-            if not os.path.exists(FAILED_OUTPUT):
+            if not os.path.exists(paths[FAILED_OUTPUT]):
                 raise FileNotFoundError("未找到 _failed_entries.json，无法重跑失败条目")
             if not review_results_path or not os.path.exists(review_results_path):
                 raise FileNotFoundError("未找到 _review_results.json，仅重跑模式需要完整审查结果")
-            if os.path.exists(RETRY_INPUT):
-                os.remove(RETRY_INPUT)
-            os.replace(FAILED_OUTPUT, RETRY_INPUT)
-            retry_output = REVIEW_OUTPUT if retry_only else RETRY_OUTPUT
+            if os.path.exists(paths[RETRY_INPUT]):
+                os.remove(paths[RETRY_INPUT])
+            os.replace(paths[FAILED_OUTPUT], paths[RETRY_INPUT])
+            retry_output = paths[REVIEW_OUTPUT] if retry_only else paths[RETRY_OUTPUT]
             args = Namespace(
                 config=self.config_path,
                 detail=None,
-                retry_failed=RETRY_INPUT,
+                retry_failed=paths[RETRY_INPUT],
                 pending_entries=None,
                 background=background,
                 output=retry_output,
@@ -447,7 +613,7 @@ class PipelineWorker(QThread):
                 retry_failed=None,
                 pending_entries=None,
                 background=background,
-                output=REVIEW_OUTPUT,
+                output=paths[REVIEW_OUTPUT],
                 base_results=None,
                 offset=0,
                 limit=limit,
@@ -460,30 +626,30 @@ class PipelineWorker(QThread):
                 cancel_event=self._cancel,
             )
         finally:
-            if os.path.exists(RETRY_INPUT):
-                os.remove(RETRY_INPUT)
+            if os.path.exists(paths[RETRY_INPUT]):
+                os.remove(paths[RETRY_INPUT])
 
-        if os.path.exists(REVIEW_OUTPUT):
-            self._record_artifact("review_results", REVIEW_OUTPUT, mark_success=False)
-        if os.path.exists(PENDING_OUTPUT):
-            self._record_artifact("pending_entries", PENDING_OUTPUT, mark_success=False)
+        if os.path.exists(paths[REVIEW_OUTPUT]):
+            self._record_artifact("review_results", paths[REVIEW_OUTPUT], mark_success=False)
+        if os.path.exists(paths[PENDING_OUTPUT]):
+            self._record_artifact("pending_entries", paths[PENDING_OUTPUT], mark_success=False)
 
         if self._cancel.is_set():
             return self._pause_summary(summary, stage_idx=1, message="用户已取消任务")
 
-        if not retry_only and os.path.exists(FAILED_OUTPUT):
+        if not retry_only and os.path.exists(paths[FAILED_OUTPUT]):
             self._on_stage(1, "阶段一：重跑失败条目")
-            if os.path.exists(RETRY_INPUT):
-                os.remove(RETRY_INPUT)
-            os.replace(FAILED_OUTPUT, RETRY_INPUT)
+            if os.path.exists(paths[RETRY_INPUT]):
+                os.remove(paths[RETRY_INPUT])
+            os.replace(paths[FAILED_OUTPUT], paths[RETRY_INPUT])
             retry_args = Namespace(
                 config=self.config_path,
                 detail=None,
-                retry_failed=RETRY_INPUT,
+                retry_failed=paths[RETRY_INPUT],
                 pending_entries=None,
                 background=background,
-                output=RETRY_OUTPUT,
-                base_results=REVIEW_OUTPUT,
+                output=paths[RETRY_OUTPUT],
+                base_results=paths[REVIEW_OUTPUT],
                 offset=0,
                 limit=None,
             )
@@ -494,32 +660,33 @@ class PipelineWorker(QThread):
                     cancel_event=self._cancel,
                 )
             finally:
-                if os.path.exists(RETRY_INPUT):
-                    os.remove(RETRY_INPUT)
+                if os.path.exists(paths[RETRY_INPUT]):
+                    os.remove(paths[RETRY_INPUT])
 
             if self._cancel.is_set():
-                if os.path.exists(RETRY_OUTPUT):
-                    self._record_artifact("review_results", RETRY_OUTPUT, mark_success=False)
+                if os.path.exists(paths[RETRY_OUTPUT]):
+                    self._record_artifact("review_results", paths[RETRY_OUTPUT], mark_success=False)
                 return self._pause_summary(summary, stage_idx=1, message="用户已取消任务")
 
-            if os.path.exists(RETRY_OUTPUT):
-                self._record_artifact("review_results", RETRY_OUTPUT, mark_success=False)
+            if os.path.exists(paths[RETRY_OUTPUT]):
+                self._record_artifact("review_results", paths[RETRY_OUTPUT], mark_success=False)
 
-        remaining_failed = count_failed_entries(FAILED_OUTPUT)
+        remaining_failed = count_failed_entries(paths[FAILED_OUTPUT])
         if remaining_failed > 0:
             raise RuntimeError(
                 f"失败条目自动重跑后仍有 {remaining_failed} 条未清空，请点击“继续上次任务”继续补跑"
             )
 
-        final_review_path = RETRY_OUTPUT if os.path.exists(RETRY_OUTPUT) else REVIEW_OUTPUT
+        final_review_path = paths[RETRY_OUTPUT] if os.path.exists(paths[RETRY_OUTPUT]) else paths[REVIEW_OUTPUT]
         self._record_artifact("review_results", final_review_path, mark_success=True)
-        if os.path.exists(PENDING_OUTPUT):
-            os.remove(PENDING_OUTPUT)
+        if os.path.exists(paths[PENDING_OUTPUT]):
+            os.remove(paths[PENDING_OUTPUT])
         self._set_stage_status(1, "completed")
         summary["review_results"] = final_review_path
         return None
 
     def _run_stage2(self, review_mod, helper_mod, context, summary):
+        paths = stage_output_paths(self.work_dir)
         stage_status = self._run_data.get("stage_status", {})
         if stage_status.get("2") == "completed":
             return None
@@ -534,12 +701,12 @@ class PipelineWorker(QThread):
         if self._cancel.is_set():
             return self._pause_summary(summary, stage_idx=2, message="用户已取消任务")
 
-        helper_mod.check_consistency(review_results_path, ISSUES_OUTPUT)
-        if not os.path.exists(ISSUES_OUTPUT):
+        helper_mod.check_consistency(review_results_path, paths[ISSUES_OUTPUT])
+        if not os.path.exists(paths[ISSUES_OUTPUT]):
             raise FileNotFoundError("一致性检测完成后未生成 _consistency_issues.json")
-        self._record_artifact("issues_output", ISSUES_OUTPUT, mark_success=True)
+        self._record_artifact("issues_output", paths[ISSUES_OUTPUT], mark_success=True)
 
-        with open(ISSUES_OUTPUT, "r", encoding="utf-8") as file_obj:
+        with open(paths[ISSUES_OUTPUT], "r", encoding="utf-8") as file_obj:
             issues = json.load(file_obj)
         with open(review_results_path, "r", encoding="utf-8") as file_obj:
             review_results = json.load(file_obj)
@@ -548,6 +715,7 @@ class PipelineWorker(QThread):
             return self._pause_summary(summary, stage_idx=2, message="用户已取消任务")
 
         fixes = {}
+        rejected_fixes = {}
         if issues:
             background_path = _abs_in_work_dir(self.work_dir, context["background"])
             if not os.path.exists(background_path):
@@ -555,19 +723,20 @@ class PipelineWorker(QThread):
             with open(background_path, "r", encoding="utf-8") as file_obj:
                 novel_background = file_obj.read()
             config = review_mod.load_config(self.config_path, "consistency_api")
-            fixes = review_mod.suggest_consistency_fixes(
+            raw_fix_payload = review_mod.suggest_consistency_fixes(
                 config,
                 review_results,
                 issues,
                 novel_background,
                 progress_callback=self._on_progress,
             )
+            fixes, rejected_fixes = normalize_fix_payload(raw_fix_payload)
         else:
             self._on_log("INFO", "无一致性问题，跳过 LLM 修正")
 
-        with open(FIXES_OUTPUT, "w", encoding="utf-8") as file_obj:
+        with open(paths[FIXES_OUTPUT], "w", encoding="utf-8") as file_obj:
             json.dump(fixes, file_obj, ensure_ascii=False, indent=2)
-        self._record_artifact("fixes_output", FIXES_OUTPUT, mark_success=True)
+        self._record_artifact("fixes_output", paths[FIXES_OUTPUT], mark_success=True)
 
         fix_summary = build_fixes_summary(fixes, review_results)
         summary.update(fix_summary)
@@ -577,10 +746,27 @@ class PipelineWorker(QThread):
             return self._pause_summary(summary, stage_idx=2, message="用户已取消任务")
 
         if fix_summary["fixes_count"] > 0:
-            helper_mod.apply_fixes(review_results_path, FIXES_OUTPUT)
+            helper_mod.apply_fixes(review_results_path, paths[FIXES_OUTPUT])
             self._on_log("INFO", f"已应用 {fix_summary['fixes_count']} 条修正")
         else:
             self._on_log("INFO", "无修正条目，跳过应用修正")
+
+        helper_mod.check_consistency(review_results_path, paths[REMAINING_ISSUES_OUTPUT])
+        if not os.path.exists(paths[REMAINING_ISSUES_OUTPUT]):
+            raise FileNotFoundError("一致性复查完成后未生成 _remaining_consistency_issues.json")
+        self._record_artifact("remaining_issues_output", paths[REMAINING_ISSUES_OUTPUT], mark_success=True)
+        with open(paths[REMAINING_ISSUES_OUTPUT], "r", encoding="utf-8") as file_obj:
+            remaining_issues = json.load(file_obj)
+        with open(review_results_path, "r", encoding="utf-8") as file_obj:
+            updated_review_results = json.load(file_obj)
+        summary.update(build_remaining_issues_summary(remaining_issues))
+        manual_summary = build_manual_review_summary(rejected_fixes, updated_review_results)
+        summary.update(manual_summary)
+        if manual_summary["manual_review_count"] > 0:
+            self._on_log(
+                "WARN",
+                f"有 {manual_summary['manual_review_count']} 条 AI 修正建议需要人工审查",
+            )
 
         original_path = _abs_in_work_dir(self.work_dir, context["original"])
         if not os.path.exists(original_path):
@@ -594,6 +780,7 @@ class PipelineWorker(QThread):
         self._record_artifact("final_output", FINAL_OUTPUT, mark_success=True)
         self._record_artifact("log_output", LOG_OUTPUT, mark_success=True)
         cleanup_transient_json(self.work_dir)
+        cleanup_legacy_excel_duplicates(self.work_dir)
         self._set_stage_status(2, "completed")
         summary["final_output"] = FINAL_OUTPUT
         summary["log_output"] = LOG_OUTPUT
@@ -606,7 +793,7 @@ class PipelineWorker(QThread):
         old_cwd = os.getcwd()
         try:
             os.chdir(self.work_dir)
-            import glossary_helper
+            from glossary import helper as glossary_helper
             import glossary_review
 
             with OutputRedirector(self._on_log, self._on_stdout):
@@ -637,6 +824,8 @@ class PipelineWorker(QThread):
         self._set_run_status("completed")
         summary.setdefault("fixes_count", 0)
         summary.setdefault("fixes_items", [])
+        summary.setdefault("manual_review_count", 0)
+        summary.setdefault("manual_review_items", [])
         summary["cancelled"] = False
         return summary
 

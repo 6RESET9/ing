@@ -6,8 +6,8 @@ import uuid
 
 import pandas as pd
 
-from glossary_core import normalize_review_item
-from glossary_helper import build_log_entry, write_results
+from glossary.core import normalize_review_item
+from glossary.helper import build_log_entry, write_results
 
 
 class RecommendedInfoWritebackTests(unittest.TestCase):
@@ -156,6 +156,7 @@ class RecommendedInfoWritebackTests(unittest.TestCase):
             out_df = pd.read_excel(output_path, engine="openpyxl")
             self.assertEqual("女性人物", out_df.iloc[0]["info"])
 
+            self.assertTrue(os.path.exists(log_path))
             log_df = pd.read_excel(log_path, engine="openpyxl")
             self.assertEqual("女性人物", log_df.iloc[0]["info"])
             self.assertEqual("修改", log_df.iloc[0]["操作"])
