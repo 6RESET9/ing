@@ -25,7 +25,7 @@ from gui.common import CardFrame, _card_buttons, _field_label, _section_title, _
 from gui.fixes_dialog import FixesDetailDialog
 from gui.log_tab import LogTab
 from gui.stepper import StepperWidget
-from gui.config import load_gui_config, save_gui_config
+from gui.config import get_batch_size_max, load_gui_config, save_gui_config
 from gui.prompt_state import (
     get_background_draft,
     set_background_draft,
@@ -162,7 +162,7 @@ class SettingsTab(QWidget):
         row_w.addSpacing(32)
         row_w.addWidget(QLabel("每批条目数"))
         self.batch_size = QSpinBox()
-        self.batch_size.setRange(1, 50)
+        self.batch_size.setRange(1, get_batch_size_max(load_gui_config()))
         self.batch_size.setValue(5)
         self.batch_size.setFixedWidth(80)
         row_w.addWidget(self.batch_size)
@@ -351,6 +351,7 @@ class SettingsTab(QWidget):
     def _reset_concurrency(self):
         cfg = load_gui_config()
         self.max_workers.setValue(int(cfg.get("MAX_WORKERS", 2)))
+        self.batch_size.setMaximum(get_batch_size_max(cfg))
         self.batch_size.setValue(int(cfg.get("BATCH_SIZE", 5)))
         self.main_window.statusBar().showMessage("并发配置已重置", 3000)
 
@@ -381,6 +382,7 @@ class SettingsTab(QWidget):
         self._set_api_format_combo(self.consist_format, ca.get("api_format", "openai"))
         self.consist_model.setText(ca.get("model", ""))
         self.max_workers.setValue(int(cfg.get("MAX_WORKERS", 2)))
+        self.batch_size.setMaximum(get_batch_size_max(cfg))
         self.batch_size.setValue(int(cfg.get("BATCH_SIZE", 5)))
         self.work_dir.setText(str(cfg.get("default_directory", "")).strip())
 

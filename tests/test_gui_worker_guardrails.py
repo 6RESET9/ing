@@ -9,11 +9,15 @@ from gui.worker import (
     PipelineWorker,
     build_fixes_items,
     build_fixes_summary,
+    build_manual_review_items_from_remaining_issues,
     build_manual_review_items_from_rejected_fixes,
     build_manual_review_items,
     build_manual_review_summary,
     choose_stage1_mode,
+    consistency_decisions_output_path,
+    extract_decision_payload,
     failed_output_path,
+    manual_review_output_path,
     migrate_legacy_root_artifacts,
     remaining_issues_output_path,
     resolve_local_artifact,
@@ -52,7 +56,8 @@ class ResolveLocalArtifactTests(unittest.TestCase):
     def test_finds_review_results_from_workdir(self):
         tmp_dir = self._create_workspace_tmpdir()
         try:
-            review_path = os.path.join(tmp_dir, "_review_results.json")
+            review_path = os.path.join(tmp_dir, ".run_artifacts", "review_results.json")
+            os.makedirs(os.path.dirname(review_path), exist_ok=True)
             with open(review_path, "w", encoding="utf-8") as file_obj:
                 file_obj.write("[]")
             resolved = resolve_local_artifact(tmp_dir, "review_results")
@@ -101,6 +106,28 @@ class ResolveLocalArtifactTests(unittest.TestCase):
         try:
             expected = os.path.join(tmp_dir, ".run_artifacts", "_failed_entries.json")
             self.assertEqual(os.path.normpath(expected), os.path.normpath(failed_output_path(tmp_dir)))
+        finally:
+            self._cleanup_workspace_tmpdir(tmp_dir)
+
+    def test_consistency_decisions_output_path_is_under_run_artifacts(self):
+        tmp_dir = self._create_workspace_tmpdir()
+        try:
+            expected = os.path.join(tmp_dir, ".run_artifacts", "consistency_decisions.json")
+            self.assertEqual(
+                os.path.normpath(expected),
+                os.path.normpath(consistency_decisions_output_path(tmp_dir)),
+            )
+        finally:
+            self._cleanup_workspace_tmpdir(tmp_dir)
+
+    def test_manual_review_output_path_is_under_run_artifacts(self):
+        tmp_dir = self._create_workspace_tmpdir()
+        try:
+            expected = os.path.join(tmp_dir, ".run_artifacts", "manual_review_items.json")
+            self.assertEqual(
+                os.path.normpath(expected),
+                os.path.normpath(manual_review_output_path(tmp_dir)),
+            )
         finally:
             self._cleanup_workspace_tmpdir(tmp_dir)
 
@@ -226,23 +253,22 @@ class BuildFixesItemsTests(unittest.TestCase):
 
 
 class BuildManualReviewItemsTests(unittest.TestCase):
-    def test_remaining_local_issues_do_not_create_manual_review_items(self):
-        items = build_manual_review_items(
-            {
-                "plain": [
-                    {
-                        "short_term": "H",
-                        "short_translation": "H",
-                        "long_term": "Hae",
-                        "long_translation": "海",
-                        "problem": "'H' 不是 '海' 的子串",
-                    }
-                ]
-            },
-            [],
+    def test_remaining_local_issues_create_manual_review_items(self):
+        items = build_manual_review_items_from_remaining_issues(
+            [
+                {
+                    "short_term": "모토릭스 프리모",
+                    "short_translation": "莫托里克斯·普里莫",
+                    "long_term": "로즈 모토릭스 프리모 레이싱",
+                    "long_translation": "罗斯莫托里克斯普里莫车队",
+                    "problem": "'莫托里克斯·普里莫' 不是 '罗斯莫托里克斯普里莫车队' 的子串",
+                }
+            ]
         )
 
-        self.assertEqual([], items)
+        self.assertEqual(1, len(items))
+        self.assertEqual("모토릭스 프리모 / 로즈 모토릭스 프리모 레이싱", items[0]["pair"])
+        self.assertIn("差异点是中点", items[0]["reason"])
 
     def test_summary_counts_only_rejected_ai_fixes(self):
         summary = build_manual_review_summary(
@@ -252,6 +278,73 @@ class BuildManualReviewItemsTests(unittest.TestCase):
 
         self.assertEqual(1, summary["manual_review_count"])
         self.assertEqual(1, len(summary["manual_review_items"]))
+
+    def test_summary_merges_rejected_and_remaining_items_by_pair(self):
+        rejected_fixes = {
+            "pair 修正后仍不一致": [
+                {
+                    "korean_term": "A / AB",
+                    "pair": "A / AB",
+                    "short_term": "A",
+                    "long_term": "AB",
+                    "previous_translation": "Alpha / Beta",
+                    "recommended_translation": "AB: A Beta",
+                    "reason": "pair 修正后仍不一致",
+                }
+            ]
+        }
+        remaining_issues = [
+            {
+                "short_term": "A",
+                "short_translation": "Alpha",
+                "long_term": "AB",
+                "long_translation": "A Beta",
+                "problem": "'Alpha' 不是 'A Beta' 的子串",
+            },
+            {
+                "short_term": "C",
+                "short_translation": "西",
+                "long_term": "CD",
+                "long_translation": "东迪",
+                "problem": "'西' 不是 '东迪' 的子串",
+            },
+        ]
+
+        summary = build_manual_review_summary(rejected_fixes, [], remaining_issues)
+
+        self.assertEqual(2, summary["manual_review_count"])
+        pairs = [item["pair"] for item in summary["manual_review_items"]]
+        self.assertEqual(["A / AB", "C / CD"], pairs)
+        self.assertIn("本地复查仍不一致", summary["manual_review_items"][1]["reason"])
+
+    def test_summary_skips_remaining_issue_when_decision_is_no_change(self):
+        remaining_issues = [
+            {
+                "short_term": "강 본부장",
+                "short_translation": "姜本部长",
+                "long_term": "이강 본부장",
+                "long_translation": "利康本部长",
+                "problem": "'姜本部长' 不是 '利康本部长' 的子串",
+            }
+        ]
+        consistency_decisions = [
+            {
+                "short_term": "강 본부장",
+                "long_term": "이강 본부장",
+                "decision": "no_change",
+                "reason": "二者指代不同，无需强制为子串。",
+            }
+        ]
+
+        summary = build_manual_review_summary(
+            {},
+            [],
+            remaining_issues,
+            consistency_decisions=consistency_decisions,
+        )
+
+        self.assertEqual(0, summary["manual_review_count"])
+        self.assertEqual([], summary["manual_review_items"])
 
     def test_builds_items_from_rejected_fixes(self):
         items = build_manual_review_items_from_rejected_fixes(
@@ -272,6 +365,34 @@ class BuildManualReviewItemsTests(unittest.TestCase):
         self.assertEqual("马里乌斯议员", items[0]["previous_translation"])
         self.assertEqual("马略议员", items[0]["recommended_translation"])
         self.assertIn("整组修正后仍不一致", items[0]["reason"])
+
+    def test_extracts_decisions_from_fix_payload(self):
+        decisions = [{"short_term": "A", "long_term": "AB", "decision": "manual"}]
+
+        self.assertEqual(decisions, extract_decision_payload({"decisions": decisions}))
+        self.assertEqual([], extract_decision_payload({"fixes": {}}))
+
+    def test_builds_visible_items_from_pair_decisions(self):
+        items = build_manual_review_items_from_rejected_fixes(
+            {
+                "manual": [
+                    {
+                        "korean_term": "A / AB",
+                        "term_group": "A, AB",
+                        "pair": "A / AB",
+                        "previous_translation": "Old A / Old AB",
+                        "recommended_translation": "New A / New AB",
+                        "reason": "needs human check",
+                    }
+                ]
+            }
+        )
+
+        self.assertEqual(1, len(items))
+        self.assertEqual("A, AB", items[0]["term_group"])
+        self.assertEqual("A / AB", items[0]["pair"])
+        self.assertEqual("Old A / Old AB", items[0]["previous_translation"])
+        self.assertEqual("New A / New AB", items[0]["recommended_translation"])
 
 
 if __name__ == "__main__":

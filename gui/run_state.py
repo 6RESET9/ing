@@ -13,7 +13,21 @@ ARTIFACT_DIR = ".run_artifacts"
 LEGACY_STATE_FILE = ".gui_run_state.json"
 STATE_REL_PATH = os.path.join(ARTIFACT_DIR, STATE_FILE)
 LEGACY_EXCEL_DUPLICATE_FILES = ("final_output.xlsx", "log_output.xlsx")
+LEGACY_JSON_DUPLICATE_FILES = {
+    "issues_output.json": "consistency_issues.json",
+    "consistency_decisions_output.json": "consistency_decisions.json",
+    "fixes_output.json": "auto_fixes.json",
+    "remaining_issues_output.json": "remaining_consistency_issues.json",
+}
 NON_CACHED_ARTIFACT_KEYS = {"final_output", "log_output"}
+ARTIFACT_CACHE_FILENAMES = {
+    "review_results": "review_results.json",
+    "issues_output": "consistency_issues.json",
+    "consistency_decisions_output": "consistency_decisions.json",
+    "fixes_output": "auto_fixes.json",
+    "remaining_issues_output": "remaining_consistency_issues.json",
+    "manual_review_items": "manual_review_items.json",
+}
 STAGE_KEYS = ("1", "2")
 LEGACY_PHASE_KEYS = ("1", "2", "3", "4")
 
@@ -310,11 +324,25 @@ def cache_artifact(work_dir, source_path, artifact_key):
     if not os.path.exists(source_abs):
         return None
     ext = os.path.splitext(source_abs)[1] or ".json"
-    cache_rel = os.path.join(ARTIFACT_DIR, f"{artifact_key}{ext}")
+    cache_name = ARTIFACT_CACHE_FILENAMES.get(artifact_key, f"{artifact_key}{ext}")
+    cache_rel = os.path.join(ARTIFACT_DIR, cache_name)
     cache_abs = os.path.join(work_dir, cache_rel)
     os.makedirs(os.path.dirname(cache_abs), exist_ok=True)
+    if os.path.normcase(os.path.abspath(source_abs)) == os.path.normcase(os.path.abspath(cache_abs)):
+        return cache_rel
     shutil.copy2(source_abs, cache_abs)
     return cache_rel
+
+
+def cleanup_legacy_json_duplicates(work_dir):
+    if not work_dir or not os.path.isdir(work_dir):
+        return
+    artifact_dir = os.path.join(work_dir, ARTIFACT_DIR)
+    for legacy_name, canonical_name in LEGACY_JSON_DUPLICATE_FILES.items():
+        legacy_path = os.path.join(artifact_dir, legacy_name)
+        canonical_path = os.path.join(artifact_dir, canonical_name)
+        if os.path.exists(legacy_path) and os.path.exists(canonical_path):
+            os.remove(legacy_path)
 
 
 def cleanup_legacy_excel_duplicates(work_dir):

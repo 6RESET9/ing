@@ -5,6 +5,10 @@ import json
 import os
 import sys
 
+
+DEFAULT_BATCH_SIZE_MAX = 500
+
+
 def get_app_dir():
     """返回应用所在目录，兼容 PyInstaller 打包。"""
     if getattr(sys, "frozen", False):
@@ -32,8 +36,27 @@ DEFAULT_CONFIG = {
     "background_drafts": {},
     "MAX_WORKERS": 2,
     "BATCH_SIZE": 5,
+    "BATCH_SIZE_MAX": DEFAULT_BATCH_SIZE_MAX,
+    "API_TIMEOUT": 600,
     "default_directory": "",
 }
+
+
+def _positive_int(value, fallback):
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return fallback
+    return parsed if parsed > 0 else fallback
+
+
+def get_batch_size_max(config):
+    configured_max = _positive_int(
+        config.get("BATCH_SIZE_MAX"),
+        DEFAULT_BATCH_SIZE_MAX,
+    )
+    current_batch_size = _positive_int(config.get("BATCH_SIZE"), 1)
+    return max(configured_max, current_batch_size)
 
 
 def get_config_path(config_name="cfg.local.json"):

@@ -12,6 +12,7 @@ OPENAI_API_FORMAT = "openai"
 GEMINI_API_FORMAT = "gemini"
 DEFAULT_API_FORMAT = OPENAI_API_FORMAT
 API_CALL_MAX_ATTEMPTS = 3
+DEFAULT_API_TIMEOUT = 600
 
 
 class GlobalRateLimiter:
@@ -185,7 +186,20 @@ def extract_response_bundle(payload, api_format):
     }
 
 
-def call_api(config, messages, timeout=120):
+def resolve_api_timeout(config, fallback=DEFAULT_API_TIMEOUT):
+    for key in ("api_timeout", "API_TIMEOUT"):
+        if key not in config:
+            continue
+        try:
+            timeout = int(config.get(key))
+        except (TypeError, ValueError):
+            continue
+        if timeout > 0:
+            return timeout
+    return fallback
+
+
+def call_api(config, messages, timeout=DEFAULT_API_TIMEOUT):
     import ssl
     import urllib.error
     import urllib.request
@@ -210,10 +224,11 @@ def call_api(config, messages, timeout=120):
 
 
 def call_api_with_retry(config, messages, max_attempts=API_CALL_MAX_ATTEMPTS):
+    timeout = resolve_api_timeout(config)
     for attempt in range(max_attempts):
         rate_limiter.wait_if_needed()
         try:
-            return call_api(config, messages)
+            return call_api(config, messages, timeout=timeout)
         except Exception as error:
             error_text = str(error)
             is_rate_limit = "429" in error_text or "too many" in error_text.lower()

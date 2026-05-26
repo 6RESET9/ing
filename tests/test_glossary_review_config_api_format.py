@@ -72,6 +72,22 @@ class LoadConfigApiFormatTests(unittest.TestCase):
 
         self.assertEqual("", review_cfg["debug_text_trace"])
 
+    def test_copies_shared_api_timeout_to_section_config(self):
+        payload = {
+            "API_TIMEOUT": 600,
+            "review_api": {
+                "api_key": "k1",
+                "api_key_env": "",
+                "base_url": "https://example.com/v1",
+                "model": "m1",
+            },
+        }
+        self._write_config(payload)
+
+        review_cfg = load_config(self._cfg_path, "review_api")
+
+        self.assertEqual(600, review_cfg["API_TIMEOUT"])
+
 
 if __name__ == "__main__":
     unittest.main()

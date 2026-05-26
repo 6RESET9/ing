@@ -11,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from glossary import lock as glossary_lock
 from glossary.core import (
+    describe_translation_mismatch,
     flatten_completed_batches,
     merge_result_lists,
     normalize_fix_suggestions,
@@ -80,13 +81,20 @@ recommended_translation, should_delete, deletion_reason, judgment_emoji, justifi
 FIX_SUGGESTION_PROMPT = """只能返回 JSON 数组。
 每项格式：
 {
-  "korean_term": "要修改的韩语术语",
-  "recommended_translation": "建议新译文",
-  "reason": "一句话说明原因"
+  "short_term": "短韩语术语",
+  "long_term": "长韩语术语",
+  "decision": "fix | no_change | manual",
+  "reason": "一句话说明原因",
+  "fixes": {
+    "只写需要修改的韩语术语": ["建议新译文", "一句话说明原因"]
+  }
 }
-同一组不一致问题如果需要修改，必须把该组 short_term 和 long_term 的完整方案一起返回；
-不能只返回其中一个词。没有把握时不要输出修正，留给人工审查。
-如果某条不一致其实合理，不要输出这条，也不要输出数组以外的文字。"""
+必须为输入 pairs 中每一对 short_term / long_term 返回一项判断。
+decision 只能是 fix、no_change、manual。
+fix 表示需要自动修正，fixes 只写需要修改的韩语术语；不需要重复输出保持不变的术语。
+no_change 表示该 pair 合理，不要输出 fixes。
+manual 表示需要人工审查，可输出 fixes 作为建议。
+不要输出数组以外的文字。"""
 
 POLICY_KEY_BY_SECTION = {
     "review_api": "review_policy",
@@ -180,10 +188,10 @@ def load_config(config_path, section_name="review_api"):
             "model": raw_config.get("model", ""),
         }
 
-    for shared_key in ("MAX_WORKERS", "BATCH_SIZE", "default_directory"):
+    for shared_key in ("MAX_WORKERS", "BATCH_SIZE", "API_TIMEOUT", "default_directory"):
         if shared_key in raw_config and shared_key not in config:
             config[shared_key] = raw_config[shared_key]
-    for shared_key in ("max_workers", "batch_size"):
+    for shared_key in ("max_workers", "batch_size", "api_timeout"):
         if shared_key in raw_config and shared_key not in config:
             config[shared_key] = raw_config[shared_key]
 
@@ -494,6 +502,67 @@ def build_issue_payload(issues, review_results):
     return payload
 
 
+def _review_entry_map(review_results):
+    return {
+        normalize_text(item.get("korean_term")): item
+        for item in review_results or []
+        if isinstance(item, dict) and normalize_text(item.get("korean_term"))
+    }
+
+
+def build_consistency_clusters(issues, review_results):
+    """Group pair issues that share Korean terms into review clusters."""
+    if not issues:
+        return []
+
+    parent = {}
+
+    def find(term):
+        parent.setdefault(term, term)
+        if parent[term] != term:
+            parent[term] = find(parent[term])
+        return parent[term]
+
+    def union(left, right):
+        left_root = find(left)
+        right_root = find(right)
+        if left_root != right_root:
+            parent[right_root] = left_root
+
+    normalized_issues = []
+    for issue in issues:
+        short_term = normalize_text(issue.get("short_term"))
+        long_term = normalize_text(issue.get("long_term"))
+        if not short_term or not long_term:
+            continue
+        union(short_term, long_term)
+        normalized = dict(issue)
+        normalized["short_term"] = short_term
+        normalized["long_term"] = long_term
+        normalized_issues.append(normalized)
+
+    grouped = {}
+    for issue in normalized_issues:
+        root = find(issue["short_term"])
+        grouped.setdefault(root, {"terms": set(), "pairs": []})
+        grouped[root]["terms"].update([issue["short_term"], issue["long_term"]])
+        grouped[root]["pairs"].append(issue)
+
+    review_map = _review_entry_map(review_results)
+    clusters = []
+    for group in grouped.values():
+        group_terms = sorted(group["terms"])
+        entries = {term: review_map.get(term, {}) for term in group_terms}
+        clusters.append(
+            {
+                "group_terms": group_terms,
+                "entries": entries,
+                "pairs": group["pairs"],
+            }
+        )
+    return clusters
+
+
 def extract_fix_suggestion_items(raw_items):
     """兼容 LLM 返回的多种 JSON 结构，提取修正建议数组。"""
     if raw_items is None:
@@ -509,6 +578,21 @@ def extract_fix_suggestion_items(raw_items):
         if len(list_values) == 1:
             return list_values[0]
     raise ValueError(f"修正建议返回格式异常: {type(raw_items).__name__}")
+
+
+def extract_consistency_decision_items(raw_items):
+    """Extract pair decision objects from LLM response."""
+    if isinstance(raw_items, dict):
+        for key in ("decisions", "pairs"):
+            value = raw_items.get(key)
+            if isinstance(value, list):
+                return value
+    items = extract_fix_suggestion_items(raw_items)
+    if len(items) == 1 and isinstance(items[0], dict):
+        pairs = items[0].get("pairs")
+        if isinstance(pairs, list):
+            return pairs
+    return items
 
 
 def _translation_after_fixes(term, review_map, suggestions):
@@ -533,8 +617,353 @@ def _fix_detail(term, suggestions, review_map, reject_reason):
     }
 
 
-def filter_consistency_fix_suggestions(suggestions, review_results, issues):
-    """Return safe fixes plus rejected AI suggestions for manual review."""
+def _normalize_decision_fixes(raw_fixes):
+    fixes = {}
+    if not isinstance(raw_fixes, dict):
+        return fixes
+    for term, payload in raw_fixes.items():
+        korean_term = normalize_text(term)
+        if not korean_term:
+            continue
+        if isinstance(payload, (list, tuple)):
+            translation = normalize_text(payload[0]) if len(payload) > 0 else ""
+            reason = normalize_text(payload[1]) if len(payload) > 1 else "AI 建议统一译名"
+        elif isinstance(payload, dict):
+            translation = normalize_text(
+                payload.get("recommended_translation") or payload.get("translation")
+            )
+            reason = normalize_text(payload.get("reason")) or "AI 建议统一译名"
+        else:
+            translation = normalize_text(payload)
+            reason = "AI 建议统一译名"
+        if translation:
+            fixes[korean_term] = [translation, reason]
+    return fixes
+
+
+def normalize_consistency_decisions(raw_items, issues, review_results):
+    """Normalize AI pair decisions into a stable structure."""
+    issue_keys = {
+        (normalize_text(issue.get("short_term")), normalize_text(issue.get("long_term")))
+        for issue in issues or []
+    }
+    review_map = _review_entry_map(review_results)
+    decisions = []
+    for raw_item in raw_items or []:
+        if not isinstance(raw_item, dict):
+            continue
+        short_term = normalize_text(raw_item.get("short_term"))
+        long_term = normalize_text(raw_item.get("long_term"))
+        decision = normalize_text(raw_item.get("decision")).lower()
+        reason = normalize_text(raw_item.get("reason"))
+        if decision not in {"fix", "no_change", "manual"}:
+            decision = "manual"
+            reason = reason or "AI 未给出有效判断"
+        if (short_term, long_term) not in issue_keys:
+            continue
+        decisions.append(
+            {
+                "short_term": short_term,
+                "short_translation": normalize_text(
+                    review_map.get(short_term, {}).get("recommended_translation")
+                    or review_map.get(short_term, {}).get("original_translation")
+                ),
+                "long_term": long_term,
+                "long_translation": normalize_text(
+                    review_map.get(long_term, {}).get("recommended_translation")
+                    or review_map.get(long_term, {}).get("original_translation")
+                ),
+                "decision": decision,
+                "reason": reason,
+                "fixes": _normalize_decision_fixes(raw_item.get("fixes")),
+            }
+        )
+    return decisions
+
+
+def _manual_item_from_decision(decision, reason):
+    pair = f"{decision.get('short_term')} / {decision.get('long_term')}"
+    group_terms = decision.get("group_terms") or [
+        term for term in (decision.get("short_term"), decision.get("long_term")) if term
+    ]
+    return {
+        "korean_term": pair,
+        "term_group": ", ".join(group_terms),
+        "group_terms": group_terms,
+        "pair": pair,
+        "previous_translation": (
+            f"{decision.get('short_translation')} / {decision.get('long_translation')}"
+        ),
+        "recommended_translation": _format_decision_fixes(decision.get("fixes")),
+        "reason": reason,
+        "short_term": decision.get("short_term", ""),
+        "long_term": decision.get("long_term", ""),
+        "decision": decision.get("decision", ""),
+        "pair_reason": decision.get("reason", ""),
+        "pair_decisions": [decision],
+    }
+
+
+def _format_decision_fixes(fixes):
+    parts = []
+    for term, payload in (fixes or {}).items():
+        translation = payload[0] if isinstance(payload, (list, tuple)) and payload else payload
+        if translation:
+            parts.append(f"{term}: {translation}")
+    return " / ".join(parts) or "需要人工审查"
+
+
+def _manual_item_from_rejected_decision(decision, rejected_items):
+    reasons = [
+        normalize_text(item.get("reason"))
+        for item in rejected_items or []
+        if isinstance(item, dict) and normalize_text(item.get("reason"))
+    ]
+    reason = "；".join(dict.fromkeys(reasons)) or decision.get("reason", "")
+    return _manual_item_from_decision(decision, reason)
+
+
+def _pair_mismatch_reason(decision, short_translation, long_translation):
+    short_term = decision.get("short_term", "")
+    long_term = decision.get("long_term", "")
+    detail = describe_translation_mismatch(short_translation, long_translation)
+    if detail:
+        detail = f"；{detail}"
+    return (
+        "自动修正后仍不满足子串检查："
+        f"短词 {short_term} = {short_translation}；"
+        f"长词 {long_term} = {long_translation}{detail}"
+    )
+
+
+def _pair_decision_fix_result(fixes, review_results, decision):
+    result = {"accepted": {}, "rejected": []}
+    pair_terms = [decision.get("short_term"), decision.get("long_term")]
+    pair_fixes = {term: fixes[term] for term in pair_terms if term in fixes}
+    if not pair_fixes:
+        result["rejected"].append(_manual_item_from_decision(decision, "fix 判断缺少当前 pair 修正"))
+        return result
+
+    review_map = _review_entry_map(review_results)
+    short_term = decision.get("short_term")
+    long_term = decision.get("long_term")
+    short_translation = _translation_after_fixes(short_term, review_map, pair_fixes)
+    long_translation = _translation_after_fixes(long_term, review_map, pair_fixes)
+    if short_translation and long_translation and short_translation in long_translation:
+        result["accepted"].update(pair_fixes)
+        return result
+
+    reason = _pair_mismatch_reason(decision, short_translation, long_translation)
+    result["rejected"].append(_manual_item_from_decision(decision, reason))
+    return result
+
+
+def _fix_translation(fix):
+    if isinstance(fix, (list, tuple)):
+        return normalize_text(fix[0]) if fix else ""
+    return normalize_text(fix)
+
+
+def _manual_item_from_fix_conflict(decision, term, fix):
+    item = dict(decision)
+    item["fixes"] = {term: fix}
+    return _manual_item_from_decision(item, "同一术语出现不同修正建议")
+
+
+def _merge_pair_fixes(accepted, sources, conflicted_terms, manual_items, decision, fixes):
+    for term, fix in fixes.items():
+        if term in conflicted_terms:
+            manual_items.append(_manual_item_from_fix_conflict(decision, term, fix))
+            continue
+        if term in accepted and _fix_translation(accepted[term]) != _fix_translation(fix):
+            conflicted_terms.add(term)
+            previous_fix = accepted.pop(term)
+            previous_decision = sources.pop(term)
+            manual_items.append(
+                _manual_item_from_fix_conflict(previous_decision, term, previous_fix)
+            )
+            manual_items.append(_manual_item_from_fix_conflict(decision, term, fix))
+            continue
+        accepted[term] = fix
+        sources[term] = decision
+
+
+def _cluster_terms_by_pair(clusters):
+    mapping = {}
+    for cluster in clusters or []:
+        group_terms = list(cluster.get("group_terms") or [])
+        for pair in cluster.get("pairs") or []:
+            key = (normalize_text(pair.get("short_term")), normalize_text(pair.get("long_term")))
+            mapping[key] = group_terms
+    return mapping
+
+
+def _attach_group_terms(decisions, clusters):
+    group_map = _cluster_terms_by_pair(clusters)
+    enriched = []
+    for decision in decisions or []:
+        item = dict(decision)
+        key = (item.get("short_term", ""), item.get("long_term", ""))
+        item["group_terms"] = group_map.get(key, item.get("group_terms") or [])
+        enriched.append(item)
+    return enriched
+
+
+def _issue_key(issue):
+    return (normalize_text(issue.get("short_term")), normalize_text(issue.get("long_term")))
+
+
+def _missing_manual_decisions(decisions, issues, reason):
+    existing = {(item.get("short_term"), item.get("long_term")) for item in decisions or []}
+    missing = []
+    for issue in issues or []:
+        short_term, long_term = _issue_key(issue)
+        if not short_term or not long_term or (short_term, long_term) in existing:
+            continue
+        missing.append(
+            {
+                "short_term": short_term,
+                "short_translation": normalize_text(issue.get("short_translation")),
+                "long_term": long_term,
+                "long_translation": normalize_text(issue.get("long_translation")),
+                "decision": "manual",
+                "reason": reason,
+                "fixes": {},
+            }
+        )
+    return missing
+
+
+def _build_consistency_messages(config, novel_background, payload):
+    return [
+        {
+            "role": "system",
+            "content": build_system_prompt(
+                config.get("system_prompt", FIX_SUGGESTION_PROMPT),
+                config.get("policy", ""),
+            ),
+        },
+        {
+            "role": "user",
+            "content": (
+                f"作品背景设定（仅供参考）:\n{novel_background[:1000]}\n\n"
+                "entries 是本组术语的当前审查结果，pairs 是必须逐对判断的问题。\n\n"
+                f"待判断的一致性分组:\n{json.dumps(payload, ensure_ascii=False, indent=2)}"
+            ),
+        },
+    ]
+
+
+def _flatten_cluster_pairs(clusters):
+    pairs = []
+    for cluster in clusters or []:
+        pairs.extend(cluster.get("pairs") or [])
+    return pairs
+
+
+def _record_consistency_error(trace_writer, offset, payload, messages, raw_items, response_bundle):
+    if not trace_writer:
+        return
+    trace_writer.write(
+        {
+            "stage": "consistency",
+            "event": "batch_error",
+            "offset": offset,
+            "batch_size": len(payload),
+            "cluster_payload": payload,
+            "messages": messages,
+            "raw_response": response_bundle.get("raw_content", response_bundle["content"]),
+            "thoughts": response_bundle.get("thoughts", ""),
+            "parsed_response": raw_items,
+            "error": "pair decision 返回格式异常",
+        }
+    )
+
+
+def _record_consistency_success(trace_writer, offset, payload, messages, response_bundle, raw_items, summary):
+    if not trace_writer:
+        return
+    trace_writer.write(
+        {
+            "stage": "consistency",
+            "event": "batch_success",
+            "offset": offset,
+            "batch_size": len(payload),
+            "cluster_payload": payload,
+            "messages": messages,
+            "raw_response": response_bundle.get("raw_content", response_bundle["content"]),
+            "thoughts": response_bundle.get("thoughts", ""),
+            "parsed_response": raw_items,
+            "decisions": summary["decisions"],
+            "filtered_suggestions": summary["fixes"],
+            "manual_review_items": summary["manual_review_items"],
+        }
+    )
+
+
+def _summarize_decision_batch(raw_items, issue_batch, review_results, cluster_batch):
+    decision_items = extract_consistency_decision_items(raw_items)
+    decisions = normalize_consistency_decisions(decision_items, issue_batch, review_results)
+    decisions.extend(_missing_manual_decisions(decisions, issue_batch, "AI 未返回该 pair 判断"))
+    decisions = _attach_group_terms(decisions, cluster_batch)
+    return summarize_consistency_decisions(decisions, review_results)
+
+
+def _trace_writer_from_config(config):
+    if not (config.get("debug_trace") or config.get("debug_text_trace")):
+        return None
+    return build_trace_writers(config.get("debug_trace"), config.get("debug_text_trace"))
+
+
+def _progress(progress_callback, current, total):
+    if progress_callback:
+        progress_callback(min(current, total), total)
+
+
+def _empty_decision_result():
+    return {
+        "fixes": {},
+        "manual_review_items": [],
+        "decisions": [],
+    }
+
+
+def summarize_consistency_decisions(decisions, review_results):
+    """Build fixes and manual review items from pair decisions."""
+    accepted_fixes = {}
+    accepted_sources = {}
+    conflicted_terms = set()
+    manual_items = []
+    for decision in decisions or []:
+        if decision.get("decision") == "no_change":
+            continue
+        if decision.get("decision") == "manual":
+            manual_items.append(_manual_item_from_decision(decision, decision.get("reason", "")))
+            continue
+        fixes = decision.get("fixes") or {}
+        if not fixes:
+            manual_items.append(_manual_item_from_decision(decision, "fix 判断缺少修正明细"))
+            continue
+        filter_result = _pair_decision_fix_result(fixes, review_results, decision)
+        _merge_pair_fixes(
+            accepted_fixes,
+            accepted_sources,
+            conflicted_terms,
+            manual_items,
+            decision,
+            filter_result["accepted"],
+        )
+        if filter_result["rejected"]:
+            manual_items.extend(filter_result["rejected"])
+    return {
+        "fixes": accepted_fixes,
+        "manual_review_items": manual_items,
+        "decisions": decisions or [],
+    }
+
+
+def filter_legacy_consistency_fix_suggestions(suggestions, review_results, issues):
+    """Return safe legacy fixes plus rejected AI suggestions for manual review."""
     result = {"accepted": dict(suggestions or {}), "rejected": []}
     if not suggestions or not issues:
         return result
@@ -573,11 +1002,21 @@ def filter_consistency_fix_suggestions(suggestions, review_results, issues):
     return result
 
 
-def filter_conflicting_fix_suggestions(suggestions, review_results, issues):
-    """Keep only complete pair suggestions that resolve their consistency issue."""
-    return filter_consistency_fix_suggestions(
+def filter_legacy_conflicting_fix_suggestions(suggestions, review_results, issues):
+    """Keep only complete legacy pair suggestions that resolve their issue."""
+    return filter_legacy_consistency_fix_suggestions(
         suggestions, review_results, issues
     )["accepted"]
+
+
+def filter_consistency_fix_suggestions(suggestions, review_results, issues):
+    """Compatibility wrapper for old callers."""
+    return filter_legacy_consistency_fix_suggestions(suggestions, review_results, issues)
+
+
+def filter_conflicting_fix_suggestions(suggestions, review_results, issues):
+    """Compatibility wrapper for old callers."""
+    return filter_legacy_conflicting_fix_suggestions(suggestions, review_results, issues)
 
 
 def apply_fix_suggestions_to_review_results(review_results, suggestions):
@@ -596,96 +1035,43 @@ def apply_fix_suggestions_to_review_results(review_results, suggestions):
 
 def suggest_consistency_fixes(config, review_results, issues, novel_background, batch_size=20, progress_callback=None):
     if not issues:
-        return {}
+        return _empty_decision_result()
 
-    trace_writer = None
-    if config.get("debug_trace") or config.get("debug_text_trace"):
-        trace_writer = build_trace_writers(
-            config.get("debug_trace"), config.get("debug_text_trace")
-        )
-
-    suggestions = {}
-    rejected_suggestions = []
-    for offset in range(0, len(issues), batch_size):
-        issue_batch = issues[offset : offset + batch_size]
-        payload = build_issue_payload(issue_batch, review_results)
-        messages = [
-            {
-                "role": "system",
-                "content": build_system_prompt(
-                    config.get("system_prompt", FIX_SUGGESTION_PROMPT),
-                    config.get("policy", ""),
-                ),
-            },
-            {
-                "role": "user",
-                "content": (
-                    f"作品背景设定（仅供参考）:\n{novel_background[:1000]}\n\n"
-                    "每条问题里的 short_context / long_context 是对应术语的局部上下文摘录。\n\n"
-                    f"待判断的一致性问题:\n{json.dumps(payload, ensure_ascii=False, indent=2)}"
-                ),
-            },
-        ]
+    trace_writer = _trace_writer_from_config(config)
+    result = _empty_decision_result()
+    clusters = build_consistency_clusters(issues, review_results)
+    total_clusters = len(clusters)
+    for offset in range(0, total_clusters, batch_size):
+        cluster_batch = clusters[offset : offset + batch_size]
+        issue_batch = _flatten_cluster_pairs(cluster_batch)
+        messages = _build_consistency_messages(config, novel_background, cluster_batch)
         response_bundle = call_api_with_retry(config, messages)
         raw_items = parse_json_response(response_bundle["content"])
         try:
-            suggestion_items = extract_fix_suggestion_items(raw_items)
+            summary = _summarize_decision_batch(
+                raw_items, issue_batch, review_results, cluster_batch
+            )
         except ValueError:
             compact = " ".join(str(response_bundle["content"] or "").split())[:180]
-            log(f"LLM 修正建议格式异常，跳过该批次: {compact}", "WARN")
-            if trace_writer:
-                trace_writer.write(
-                    {
-                        "stage": "consistency",
-                        "event": "batch_error",
-                        "offset": offset,
-                        "batch_size": batch_size,
-                        "issue_payload": payload,
-                        "messages": messages,
-                        "raw_response": response_bundle.get("raw_content", response_bundle["content"]),
-                        "thoughts": response_bundle.get("thoughts", ""),
-                        "parsed_response": raw_items,
-                        "error": "修正建议返回格式异常",
-                    }
-                )
-            if progress_callback:
-                progress_callback(min(offset + batch_size, len(issues)), len(issues))
-            continue
-        batch_suggestions = normalize_fix_suggestions(suggestion_items)
-        filter_result = filter_consistency_fix_suggestions(
-            batch_suggestions, review_results, issue_batch
-        )
-        filtered_suggestions = filter_result["accepted"]
-        rejected_suggestions.extend(filter_result["rejected"])
-        suggestions.update(filtered_suggestions)
-        if trace_writer:
-            trace_writer.write(
-                {
-                    "stage": "consistency",
-                    "event": "batch_success",
-                    "offset": offset,
-                    "batch_size": batch_size,
-                    "issue_payload": payload,
-                    "messages": messages,
-                        "raw_response": response_bundle.get("raw_content", response_bundle["content"]),
-                        "thoughts": response_bundle.get("thoughts", ""),
-                    "parsed_response": raw_items,
-                    "normalized_suggestions": batch_suggestions,
-                    "filtered_suggestions": filtered_suggestions,
-                    "rejected_suggestions": filter_result["rejected"],
-                }
+            log(f"LLM pair decision 格式异常，转入人工审查: {compact}", "WARN")
+            decisions = _missing_manual_decisions([], issue_batch, "AI 返回格式异常")
+            decisions = _attach_group_terms(decisions, cluster_batch)
+            summary = summarize_consistency_decisions(decisions, review_results)
+            _record_consistency_error(
+                trace_writer, offset, cluster_batch, messages, raw_items, response_bundle
             )
-        if progress_callback:
-            progress_callback(min(offset + batch_size, len(issues)), len(issues))
-
-    final_filter_result = filter_consistency_fix_suggestions(
-        suggestions, review_results, issues
-    )
-    rejected_suggestions.extend(final_filter_result["rejected"])
-    return {
-        "fixes": final_filter_result["accepted"],
-        "manual_review_items": rejected_suggestions,
-    }
+            result["manual_review_items"].extend(summary["manual_review_items"])
+            result["decisions"].extend(summary["decisions"])
+            _progress(progress_callback, offset + batch_size, total_clusters)
+            continue
+        result["fixes"].update(summary["fixes"])
+        result["manual_review_items"].extend(summary["manual_review_items"])
+        result["decisions"].extend(summary["decisions"])
+        _record_consistency_success(
+            trace_writer, offset, cluster_batch, messages, response_bundle, raw_items, summary
+        )
+        _progress(progress_callback, offset + batch_size, total_clusters)
+    return result
 
 
 def parse_review_args(argv):
@@ -712,6 +1098,7 @@ def parse_suggest_args(argv):
     parser.add_argument("--review-results", required=True)
     parser.add_argument("--background", required=True)
     parser.add_argument("--output", required=True)
+    parser.add_argument("--decisions-output", default="consistency_decisions.json")
     return parser.parse_args(argv)
 
 
@@ -900,12 +1287,17 @@ def run_suggest_fixes(args):
     if isinstance(fix_payload, dict) and "fixes" in fix_payload:
         fixes = fix_payload.get("fixes") or {}
         manual_review_items = fix_payload.get("manual_review_items") or []
+        decisions = fix_payload.get("decisions") or []
     else:
         fixes = fix_payload
         manual_review_items = []
+        decisions = []
     ensure_parent_dir(args.output)
     with open(args.output, "w", encoding="utf-8") as file_obj:
         json.dump(fixes, file_obj, ensure_ascii=False, indent=2)
+    ensure_parent_dir(args.decisions_output)
+    with open(args.decisions_output, "w", encoding="utf-8") as file_obj:
+        json.dump(decisions, file_obj, ensure_ascii=False, indent=2)
 
     print(
         json.dumps(
@@ -913,7 +1305,9 @@ def run_suggest_fixes(args):
                 "issues": len(issues),
                 "suggested_fixes": len(fixes),
                 "manual_review_count": len(manual_review_items),
+                "decisions": len(decisions),
                 "output": args.output,
+                "decisions_output": args.decisions_output,
             },
             ensure_ascii=False,
         )

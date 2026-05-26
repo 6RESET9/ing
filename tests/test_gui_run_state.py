@@ -6,6 +6,7 @@ import unittest
 from gui.run_state import (
     cache_artifact,
     cleanup_legacy_excel_duplicates,
+    cleanup_legacy_json_duplicates,
     get_resumable_run,
     get_state_path,
     load_run_state,
@@ -182,6 +183,46 @@ class GuiRunStateTests(unittest.TestCase):
             self.assertFalse(
                 os.path.exists(os.path.join(tmp_dir, ".run_artifacts", "final_output.xlsx"))
             )
+        finally:
+            self._cleanup_workspace_tmpdir(tmp_dir)
+
+    def test_success_json_artifacts_use_canonical_cache_names(self):
+        tmp_dir = self._create_workspace_tmpdir()
+        try:
+            artifact_dir = os.path.join(tmp_dir, ".run_artifacts")
+            os.makedirs(artifact_dir, exist_ok=True)
+            source_path = os.path.join(artifact_dir, "consistency_issues.json")
+            with open(source_path, "w", encoding="utf-8") as file_obj:
+                file_obj.write("[]")
+
+            cached = cache_artifact(tmp_dir, source_path, "issues_output")
+
+            self.assertEqual(
+                os.path.join(".run_artifacts", "consistency_issues.json"),
+                cached,
+            )
+            self.assertFalse(
+                os.path.exists(os.path.join(artifact_dir, "issues_output.json"))
+            )
+        finally:
+            self._cleanup_workspace_tmpdir(tmp_dir)
+
+    def test_cleanup_removes_legacy_json_alias_when_canonical_exists(self):
+        tmp_dir = self._create_workspace_tmpdir()
+        try:
+            artifact_dir = os.path.join(tmp_dir, ".run_artifacts")
+            os.makedirs(artifact_dir, exist_ok=True)
+            canonical_path = os.path.join(artifact_dir, "consistency_issues.json")
+            alias_path = os.path.join(artifact_dir, "issues_output.json")
+            with open(canonical_path, "w", encoding="utf-8") as file_obj:
+                file_obj.write("[]")
+            with open(alias_path, "w", encoding="utf-8") as file_obj:
+                file_obj.write("[]")
+
+            cleanup_legacy_json_duplicates(tmp_dir)
+
+            self.assertTrue(os.path.exists(canonical_path))
+            self.assertFalse(os.path.exists(alias_path))
         finally:
             self._cleanup_workspace_tmpdir(tmp_dir)
 

@@ -9,10 +9,12 @@ from argparse import Namespace
 
 from PySide6.QtCore import QThread, Signal
 
+from glossary.core import describe_translation_mismatch
 from gui.bridge import OutputRedirector
 from gui.run_state import (
     ARTIFACT_DIR,
     cleanup_legacy_excel_duplicates,
+    cleanup_legacy_json_duplicates,
     cache_artifact,
     get_resumable_run,
     load_run_state,
@@ -27,25 +29,24 @@ from gui.run_state import (
 
 ARTIFACT_REL_DIR = ARTIFACT_DIR
 
-REVIEW_OUTPUT = "_review_results.json"
-RETRY_OUTPUT = "_review_results_retry.json"
+REVIEW_OUTPUT = "review_results.json"
+RETRY_OUTPUT = "review_results_retry.json"
 FAILED_OUTPUT = "_failed_entries.json"
 RETRY_INPUT = "_failed_entries_retry_input.json"
 PENDING_OUTPUT = "_pending_entries.json"
-ISSUES_OUTPUT = "_consistency_issues.json"
-REMAINING_ISSUES_OUTPUT = "_remaining_consistency_issues.json"
-FIXES_OUTPUT = "fixes_template.json"
+ISSUES_OUTPUT = "consistency_issues.json"
+REMAINING_ISSUES_OUTPUT = "remaining_consistency_issues.json"
+CONSISTENCY_DECISIONS_OUTPUT = "consistency_decisions.json"
+FIXES_OUTPUT = "auto_fixes.json"
+MANUAL_REVIEW_OUTPUT = "manual_review_items.json"
 FINAL_OUTPUT = "glossary_output.xlsx"
 LOG_OUTPUT = "modified.xlsx"
 
 TRANSIENT_JSON_FILES = (
-    REVIEW_OUTPUT,
     RETRY_OUTPUT,
     FAILED_OUTPUT,
     RETRY_INPUT,
     PENDING_OUTPUT,
-    ISSUES_OUTPUT,
-    FIXES_OUTPUT,
 )
 
 LEGACY_ROOT_ARTIFACT_FILES = (
@@ -56,24 +57,67 @@ LEGACY_ROOT_ARTIFACT_FILES = (
     PENDING_OUTPUT,
     ISSUES_OUTPUT,
     REMAINING_ISSUES_OUTPUT,
+    CONSISTENCY_DECISIONS_OUTPUT,
     FIXES_OUTPUT,
+    MANUAL_REVIEW_OUTPUT,
+    "_review_results.json",
+    "_review_results_retry.json",
+    "_consistency_issues.json",
+    "_remaining_consistency_issues.json",
+    "_consistency_decisions.json",
+    "fixes_template.json",
     "_consistency_data.json",
     "output.json",
 )
+
+LEGACY_ARTIFACT_RENAMES = {
+    "_review_results.json": REVIEW_OUTPUT,
+    "_review_results_retry.json": RETRY_OUTPUT,
+    "_consistency_issues.json": ISSUES_OUTPUT,
+    "_remaining_consistency_issues.json": REMAINING_ISSUES_OUTPUT,
+    "_consistency_decisions.json": CONSISTENCY_DECISIONS_OUTPUT,
+    "fixes_template.json": FIXES_OUTPUT,
+}
 
 LOCAL_ARTIFACT_FILES = {
     "review_results": (
         os.path.join(ARTIFACT_REL_DIR, RETRY_OUTPUT),
         os.path.join(ARTIFACT_REL_DIR, REVIEW_OUTPUT),
+        os.path.join(ARTIFACT_REL_DIR, "_review_results_retry.json"),
+        os.path.join(ARTIFACT_REL_DIR, "_review_results.json"),
         RETRY_OUTPUT,
         REVIEW_OUTPUT,
+        "_review_results_retry.json",
+        "_review_results.json",
     ),
-    "issues_output": (os.path.join(ARTIFACT_REL_DIR, ISSUES_OUTPUT), ISSUES_OUTPUT),
+    "issues_output": (
+        os.path.join(ARTIFACT_REL_DIR, ISSUES_OUTPUT),
+        os.path.join(ARTIFACT_REL_DIR, "_consistency_issues.json"),
+        ISSUES_OUTPUT,
+        "_consistency_issues.json",
+    ),
     "remaining_issues_output": (
         os.path.join(ARTIFACT_REL_DIR, REMAINING_ISSUES_OUTPUT),
+        os.path.join(ARTIFACT_REL_DIR, "_remaining_consistency_issues.json"),
         REMAINING_ISSUES_OUTPUT,
+        "_remaining_consistency_issues.json",
     ),
-    "fixes_output": (os.path.join(ARTIFACT_REL_DIR, FIXES_OUTPUT), FIXES_OUTPUT),
+    "consistency_decisions_output": (
+        os.path.join(ARTIFACT_REL_DIR, CONSISTENCY_DECISIONS_OUTPUT),
+        os.path.join(ARTIFACT_REL_DIR, "_consistency_decisions.json"),
+        CONSISTENCY_DECISIONS_OUTPUT,
+        "_consistency_decisions.json",
+    ),
+    "fixes_output": (
+        os.path.join(ARTIFACT_REL_DIR, FIXES_OUTPUT),
+        os.path.join(ARTIFACT_REL_DIR, "fixes_template.json"),
+        FIXES_OUTPUT,
+        "fixes_template.json",
+    ),
+    "manual_review_items": (
+        os.path.join(ARTIFACT_REL_DIR, MANUAL_REVIEW_OUTPUT),
+        MANUAL_REVIEW_OUTPUT,
+    ),
     "pending_entries": (os.path.join(ARTIFACT_REL_DIR, PENDING_OUTPUT), PENDING_OUTPUT),
     "final_output": (FINAL_OUTPUT,),
     "log_output": (LOG_OUTPUT,),
@@ -92,6 +136,14 @@ def remaining_issues_output_path(work_dir):
     return artifact_output_path(work_dir, REMAINING_ISSUES_OUTPUT)
 
 
+def consistency_decisions_output_path(work_dir):
+    return artifact_output_path(work_dir, CONSISTENCY_DECISIONS_OUTPUT)
+
+
+def manual_review_output_path(work_dir):
+    return artifact_output_path(work_dir, MANUAL_REVIEW_OUTPUT)
+
+
 def failed_output_path(work_dir):
     return artifact_output_path(work_dir, FAILED_OUTPUT)
 
@@ -105,7 +157,9 @@ def stage_output_paths(work_dir):
         PENDING_OUTPUT: artifact_output_path(work_dir, PENDING_OUTPUT),
         ISSUES_OUTPUT: artifact_output_path(work_dir, ISSUES_OUTPUT),
         REMAINING_ISSUES_OUTPUT: artifact_output_path(work_dir, REMAINING_ISSUES_OUTPUT),
+        CONSISTENCY_DECISIONS_OUTPUT: artifact_output_path(work_dir, CONSISTENCY_DECISIONS_OUTPUT),
         FIXES_OUTPUT: artifact_output_path(work_dir, FIXES_OUTPUT),
+        MANUAL_REVIEW_OUTPUT: artifact_output_path(work_dir, MANUAL_REVIEW_OUTPUT),
     }
 
 
@@ -123,7 +177,8 @@ def migrate_legacy_root_artifacts(work_dir, filenames=None):
         legacy_path = os.path.join(work_dir, filename)
         if not os.path.exists(legacy_path):
             continue
-        artifact_path = artifact_output_path(work_dir, filename)
+        artifact_name = LEGACY_ARTIFACT_RENAMES.get(filename, filename)
+        artifact_path = artifact_output_path(work_dir, artifact_name)
         if os.path.exists(artifact_path):
             os.remove(legacy_path)
         else:
@@ -324,6 +379,7 @@ def build_manual_review_items_from_rejected_fixes(rejected_fixes):
                         item.get("recommended_translation") or ""
                     ).strip(),
                     "reason": reason,
+                    **_manual_review_extra_fields(item),
                 }
             )
     return items
@@ -332,6 +388,138 @@ def build_manual_review_items_from_rejected_fixes(rejected_fixes):
 def build_manual_review_items(rejected_fixes, review_results=None):
     """Compatibility wrapper for GUI summary tests."""
     return build_manual_review_items_from_rejected_fixes(rejected_fixes)
+
+
+def _pair_key_from_values(short_term, long_term, pair=""):
+    short_text = str(short_term or "").strip()
+    long_text = str(long_term or "").strip()
+    if short_text or long_text:
+        return short_text, long_text
+    if " / " in str(pair or ""):
+        left, right = str(pair).split(" / ", 1)
+        return left.strip(), right.strip()
+    return str(pair or "").strip(), ""
+
+
+def _pair_key_from_item(item):
+    return _pair_key_from_values(
+        item.get("short_term"),
+        item.get("long_term"),
+        item.get("pair") or item.get("korean_term"),
+    )
+
+
+def _decision_pair_keys(decisions, decision_value):
+    keys = set()
+    for item in decisions or []:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("decision") or "").strip() != decision_value:
+            continue
+        key = _pair_key_from_values(
+            item.get("short_term"),
+            item.get("long_term"),
+            item.get("pair") or item.get("korean_term"),
+        )
+        if key != ("", ""):
+            keys.add(key)
+    return keys
+
+
+def _manual_remaining_issues(issues, consistency_decisions):
+    no_change_pairs = _decision_pair_keys(consistency_decisions, "no_change")
+    if not no_change_pairs:
+        return issues
+    return [
+        issue
+        for issue in issues or []
+        if isinstance(issue, dict) and _pair_key_from_item(issue) not in no_change_pairs
+    ]
+
+
+def _remaining_issue_reason(issue):
+    short_term = str(issue.get("short_term") or "").strip()
+    long_term = str(issue.get("long_term") or "").strip()
+    short_translation = str(issue.get("short_translation") or "").strip()
+    long_translation = str(issue.get("long_translation") or "").strip()
+    detail = describe_translation_mismatch(short_translation, long_translation)
+    if detail:
+        detail = f"；{detail}"
+    problem = str(issue.get("problem") or "").strip()
+    if problem:
+        problem = f"；原始问题：{problem}"
+    return (
+        "本地复查仍不一致："
+        f"短词 {short_term} = {short_translation}；"
+        f"长词 {long_term} = {long_translation}{detail}{problem}"
+    )
+
+
+def build_manual_review_items_from_remaining_issues(issues):
+    items = []
+    for issue in issues or []:
+        if not isinstance(issue, dict):
+            continue
+        short_term = str(issue.get("short_term") or "").strip()
+        long_term = str(issue.get("long_term") or "").strip()
+        if not short_term or not long_term:
+            continue
+        pair = f"{short_term} / {long_term}"
+        previous = (
+            f"{str(issue.get('short_translation') or '').strip()} / "
+            f"{str(issue.get('long_translation') or '').strip()}"
+        )
+        items.append(
+            {
+                "korean_term": pair,
+                "term_group": f"{short_term}, {long_term}",
+                "group_terms": [short_term, long_term],
+                "pair": pair,
+                "previous_translation": previous,
+                "recommended_translation": "需要人工修正",
+                "reason": _remaining_issue_reason(issue),
+                "short_term": short_term,
+                "long_term": long_term,
+                "decision": "remaining",
+                "pair_reason": str(issue.get("problem") or "").strip(),
+                "pair_decisions": [issue],
+            }
+        )
+    return items
+
+
+def _compact_duplicate_remaining_reason(reason):
+    text = str(reason or "").strip()
+    if not text.startswith("本地复查仍不一致："):
+        return text
+    marker = "；原始问题："
+    if marker in text:
+        return f"本地复查仍不一致{text[text.index(marker):]}"
+    return "本地复查仍不一致"
+
+
+def _merge_manual_review_items(*groups):
+    merged = []
+    by_pair = {}
+    for group in groups:
+        for item in group or []:
+            if not isinstance(item, dict):
+                continue
+            key = _pair_key_from_item(item)
+            if key in by_pair:
+                existing = by_pair[key]
+                reason = str(item.get("reason") or "").strip()
+                reason = _compact_duplicate_remaining_reason(reason)
+                if reason and reason not in str(existing.get("reason") or ""):
+                    existing["reason"] = f"{existing.get('reason', '')}；{reason}".strip("；")
+                decisions = item.get("pair_decisions")
+                if decisions:
+                    existing.setdefault("pair_decisions", []).extend(decisions)
+                continue
+            copy_item = dict(item)
+            by_pair[key] = copy_item
+            merged.append(copy_item)
+    return merged
 
 
 def group_rejected_fix_items(items):
@@ -347,6 +535,24 @@ def group_rejected_fix_items(items):
     return grouped
 
 
+def _manual_review_extra_fields(item):
+    fields = {}
+    for key in (
+        "term_group",
+        "group_terms",
+        "pair",
+        "short_term",
+        "long_term",
+        "decision",
+        "pair_reason",
+        "pair_decisions",
+    ):
+        value = item.get(key)
+        if value:
+            fields[key] = value
+    return fields
+
+
 def normalize_fix_payload(payload):
     if not isinstance(payload, dict):
         return payload or {}, {}
@@ -356,9 +562,24 @@ def normalize_fix_payload(payload):
     return payload.get("fixes") or {}, group_rejected_fix_items(rejected_items)
 
 
-def build_manual_review_summary(rejected_fixes, review_results=None):
+def extract_decision_payload(payload):
+    if not isinstance(payload, dict):
+        return []
+    decisions = payload.get("decisions")
+    return decisions if isinstance(decisions, list) else []
+
+
+def build_manual_review_summary(
+    rejected_fixes,
+    review_results=None,
+    remaining_issues=None,
+    consistency_decisions=None,
+):
     """Build summary data consumed by the review tab."""
-    items = build_manual_review_items_from_rejected_fixes(rejected_fixes)
+    rejected_items = build_manual_review_items_from_rejected_fixes(rejected_fixes)
+    manual_issues = _manual_remaining_issues(remaining_issues, consistency_decisions)
+    remaining_items = build_manual_review_items_from_remaining_issues(manual_issues)
+    items = _merge_manual_review_items(rejected_items, remaining_items)
     return {
         "manual_review_count": len(items),
         "manual_review_items": items,
@@ -497,6 +718,7 @@ class PipelineWorker(QThread):
     def _prepare_run_context(self):
         mode = str(self.options.get("mode", "new")).strip().lower() or "new"
         migrate_legacy_root_artifacts(self.work_dir)
+        cleanup_legacy_json_duplicates(self.work_dir)
         cleanup_legacy_excel_duplicates(self.work_dir)
         if mode == "continue":
             self._state = load_run_state(self.work_dir)
@@ -590,7 +812,7 @@ class PipelineWorker(QThread):
             if not os.path.exists(paths[FAILED_OUTPUT]):
                 raise FileNotFoundError("未找到 _failed_entries.json，无法重跑失败条目")
             if not review_results_path or not os.path.exists(review_results_path):
-                raise FileNotFoundError("未找到 _review_results.json，仅重跑模式需要完整审查结果")
+                raise FileNotFoundError("未找到 review_results.json，仅重跑模式需要完整审查结果")
             if os.path.exists(paths[RETRY_INPUT]):
                 os.remove(paths[RETRY_INPUT])
             os.replace(paths[FAILED_OUTPUT], paths[RETRY_INPUT])
@@ -703,7 +925,7 @@ class PipelineWorker(QThread):
 
         helper_mod.check_consistency(review_results_path, paths[ISSUES_OUTPUT])
         if not os.path.exists(paths[ISSUES_OUTPUT]):
-            raise FileNotFoundError("一致性检测完成后未生成 _consistency_issues.json")
+            raise FileNotFoundError("一致性检测完成后未生成 consistency_issues.json")
         self._record_artifact("issues_output", paths[ISSUES_OUTPUT], mark_success=True)
 
         with open(paths[ISSUES_OUTPUT], "r", encoding="utf-8") as file_obj:
@@ -716,6 +938,7 @@ class PipelineWorker(QThread):
 
         fixes = {}
         rejected_fixes = {}
+        consistency_decisions = []
         if issues:
             background_path = _abs_in_work_dir(self.work_dir, context["background"])
             if not os.path.exists(background_path):
@@ -731,8 +954,17 @@ class PipelineWorker(QThread):
                 progress_callback=self._on_progress,
             )
             fixes, rejected_fixes = normalize_fix_payload(raw_fix_payload)
+            consistency_decisions = extract_decision_payload(raw_fix_payload)
         else:
             self._on_log("INFO", "无一致性问题，跳过 LLM 修正")
+
+        with open(paths[CONSISTENCY_DECISIONS_OUTPUT], "w", encoding="utf-8") as file_obj:
+            json.dump(consistency_decisions, file_obj, ensure_ascii=False, indent=2)
+        self._record_artifact(
+            "consistency_decisions_output",
+            paths[CONSISTENCY_DECISIONS_OUTPUT],
+            mark_success=True,
+        )
 
         with open(paths[FIXES_OUTPUT], "w", encoding="utf-8") as file_obj:
             json.dump(fixes, file_obj, ensure_ascii=False, indent=2)
@@ -741,6 +973,7 @@ class PipelineWorker(QThread):
         fix_summary = build_fixes_summary(fixes, review_results)
         summary.update(fix_summary)
         summary["issues_count"] = len(issues)
+        summary["consistency_decisions_count"] = len(consistency_decisions)
 
         if self._cancel.is_set():
             return self._pause_summary(summary, stage_idx=2, message="用户已取消任务")
@@ -753,19 +986,32 @@ class PipelineWorker(QThread):
 
         helper_mod.check_consistency(review_results_path, paths[REMAINING_ISSUES_OUTPUT])
         if not os.path.exists(paths[REMAINING_ISSUES_OUTPUT]):
-            raise FileNotFoundError("一致性复查完成后未生成 _remaining_consistency_issues.json")
+            raise FileNotFoundError("一致性复查完成后未生成 remaining_consistency_issues.json")
         self._record_artifact("remaining_issues_output", paths[REMAINING_ISSUES_OUTPUT], mark_success=True)
         with open(paths[REMAINING_ISSUES_OUTPUT], "r", encoding="utf-8") as file_obj:
             remaining_issues = json.load(file_obj)
         with open(review_results_path, "r", encoding="utf-8") as file_obj:
             updated_review_results = json.load(file_obj)
         summary.update(build_remaining_issues_summary(remaining_issues))
-        manual_summary = build_manual_review_summary(rejected_fixes, updated_review_results)
+        manual_summary = build_manual_review_summary(
+            rejected_fixes,
+            updated_review_results,
+            remaining_issues,
+            consistency_decisions,
+        )
+        with open(paths[MANUAL_REVIEW_OUTPUT], "w", encoding="utf-8") as file_obj:
+            json.dump(manual_summary["manual_review_items"], file_obj, ensure_ascii=False, indent=2)
+        self._record_artifact(
+            "manual_review_items",
+            paths[MANUAL_REVIEW_OUTPUT],
+            mark_success=True,
+        )
+        summary["manual_review_items_output"] = paths[MANUAL_REVIEW_OUTPUT]
         summary.update(manual_summary)
         if manual_summary["manual_review_count"] > 0:
             self._on_log(
                 "WARN",
-                f"有 {manual_summary['manual_review_count']} 条 AI 修正建议需要人工审查",
+                f"有 {manual_summary['manual_review_count']} 条内容需要人工审查",
             )
 
         original_path = _abs_in_work_dir(self.work_dir, context["original"])

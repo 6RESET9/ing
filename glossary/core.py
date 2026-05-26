@@ -65,6 +65,27 @@ def normalize_text(value: Any) -> str:
     if value is None:
         return ""
     return str(value).strip()
+
+
+def describe_translation_mismatch(short_translation: str, long_translation: str) -> str:
+    short_text = normalize_text(short_translation)
+    long_text = normalize_text(long_translation)
+    if not short_text or not long_text or short_text in long_text:
+        return ""
+
+    details = []
+    for char, label in (("·", "中点"), (" ", "空格"), ("-", "连字符"), ("/", "斜杠")):
+        if char in short_text and char not in long_text:
+            details.append(f"{label}“{char}”只在短译文中出现")
+        elif char in long_text and char not in short_text:
+            details.append(f"{label}“{char}”只在长译文中出现")
+    if "/" in short_text:
+        details.append("短译文包含斜杠多译法")
+    if details:
+        return f"差异点是{'、'.join(dict.fromkeys(details))}"
+    return f"短译文“{short_text}”未完整出现在长译文“{long_text}”中"
+
+
 def parse_bool(value: Any, field_name: str) -> bool:
     if isinstance(value, bool):
         return value
