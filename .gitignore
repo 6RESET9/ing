@@ -10,6 +10,9 @@ dist/
 cfg.local.json
 .claude/
 
+docs/
+glossary-review/
+
 tmp*/
 1/
 tests/cfg_prompt_*/
